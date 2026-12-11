@@ -392,21 +392,21 @@ class ZaloBotCore:
             "╚════════════════════════════════════╝\n"
             "🟣 ▸ [ USER_EXPLOIT_COMMANDS ]:\n"
             "  🟢 /lenh (HOẶC ?lenh) ──▶ MỞ BẢNG LỆNH\n"
-            "  🟡 /gui <SỐ> <TIME> ───▶ PHÁ SỐ NỀN\n"
-            "  🟡 /sms <SỐ> <TIME> ───▶ PHÁ SỐ NỀN\n"
+            "  🟡 /gui <SỐ> <TIME> ───▶ PHÁ SỐ SMS\n"
+            "  🟡 /sms <SỐ> <TIME> ───▶ PHÁ SỐ SMS\n"
             "  🔴 /stop <SỐ> ──────────▶ NGẮT PHÁ SỐ\n"
             "  🔵 /vip ────────────────▶ CHECK VIP\n"
-            "  🟣 /laykey ─────────────▶ XIN KEY (GỬI ADMIN)\n"
+            "  🟣 /laykey ─────────────▶ LẤY KEY (GỬI ADMIN)\n"
             "  🟢 /key <MÃ_KEY> ───────▶ KÍCH HOẠT KEY\n"
             "  🔵 /id ─────────────────▶ LẤY ZALO ID\n\n"
             "🔴 ▸ [ ADMIN_ROOT_COMMANDS ]:\n"
-            "  ☠️ /stop ───────────────▶ KILL ALL JOB\n"
-            "  🔨 /ban <ID> ──────────▶ KHÓA MÕM ID\n"
-            "  🔓 /unban <ID> ────────▶ MỞ KHÓA ID\n"
-            "  👑 /vip <ID> ──────────▶ CẤP QUYỀN VIP\n"
-            "  🛡️ /admin <ID> ────────▶ CẤP ADMIN\n"
-            "  📉 /unadmin <ID> ──────▶ TƯỚC ADMIN\n"
-            "  🔑 /xemkey ────────────▶ XEM KEY & LOG LẤY KEY\n"
+            "  ☠️ /stop ───────────────▶ DỪNG HẾT MÕI LỆNH SMS\n"
+            "  🔨 /ban <ID> ──────────▶ KHÓA MÕM USER\n"
+            "  🔓 /unban <ID> ────────▶ MỞ KHÓA MÕM USER\n"
+            "  👑 /vip <ID> ──────────▶ CẤP QUYỀN VIP CHO USER SẼ DÙNG KHÔNG CẦN KEY\n"
+            "  🛡️ /admin <ID> ────────▶ CẤP ADMIN PHỤ\n"
+            "  📉 /unadmin <ID> ──────▶ TƯỚC ADMIN PHỤ\n"
+            "  🔑 /xemkey ────────────▶ XEM THÔNG TIN KEY VÀ NGƯỜI LẤY KEY\n"
             "  💤 /off ───────────────▶ BẢO TRÌ (OFF)\n"
             "  ⚡ /on ────────────────▶ KÍCH HOẠT (ON)\n"
             "╚════════════════════════════════════╝"
@@ -494,7 +494,7 @@ class ZaloBotCore:
                     f"║  ◈ MODE      : ACTIVE_ROOT\n"
                     f"║  ◈ EXEC_JOB  : READY\n"
                     f"╚════════════════════════════════════╝\n"
-                    f"◈ BOT ĐÃ BẬT TOÀN BỘ LỆNH SẴN SÀNG HOẠT ĐỘNG."
+                    f"◈ BOT ĐÃ BẬT BẢO TRÌ XONG TOÀN BỘ LỆNH SẴN SÀNG HOẠT ĐỘNG."
                 )
 
             if is_admin_stop_all:
@@ -505,7 +505,7 @@ class ZaloBotCore:
                     f"║  ◈ KILLED    : {count} PROCESS\n"
                     f"║  ◈ AUTHORITY : ROOT_ADMIN\n"
                     f"╚════════════════════════════════════╝\n"
-                    f"◈ ADMIN DỪNG HẾT CÁC HOẠT ĐỘNG ĐANG CHẠY RỒI ({count} [-_-])."
+                    f"◈ ADMIN ĐÃ DỪNG HẾT TOÀN LỆNH SMS ({count} [-_-])."
                 )
 
             if cmd == "/ban":
@@ -513,14 +513,14 @@ class ZaloBotCore:
                     return "⚠️ [SYNTAX_ERR] DÙNG ĐÚNG CÚ PHÁP: /ban <ID>"
                 target_id = args[0].strip()
                 if self.is_root_admin(target_id):
-                    return "❌ [FORBIDDEN] KHÔNG THỂ BAN ROOT ADMIN."
+                    return "❌ [FORBIDDEN] KHÔNG THỂ BAN ADMIN."
                 if target_id not in self.data["ban"]:
                     self.data["ban"].append(target_id)
                     save_data(self.data)
                 return (
                     f"🔨🚫 [BANNED // TARGET_LOCKED]\n"
                     f"◈ ID {target_id} ĐÃ VÀO BLACKLIST.\n"
-                    f"🔨 [BANNED] ĐÃ KHÓA MÕM ID: {target_id}"
+                    f"🔨 [BANNED] ĐÃ KHÓA MÕM USER: {target_id}"
                 )
 
             if cmd == "/unban":
@@ -532,7 +532,7 @@ class ZaloBotCore:
                     save_data(self.data)
                 return (
                     f"🔓🟢 [UNBANNED // ACCESS_RESTORED]\n"
-                    f"🔓 [UNBANNED] ĐÃ MỞ KHÓA CHO ID: {target_id}"
+                    f"🔓 [UNBANNED] ĐÃ MỞ KHÓA CHO USER: {target_id}"
                 )
 
             if is_admin_vip_grant:
@@ -542,7 +542,7 @@ class ZaloBotCore:
                     save_data(self.data)
                 return (
                     f"👑⚡ [VIP_GRANTED // PRIVILEGE_UP]\n"
-                    f"👑 [VIP_GRANTED] ĐÃ TRAO QUYỀN VIP CHO ID: {target_id} (CHẠY LỆNH ĐÉO CẦN KEY)."
+                    f"👑 [VIP_GRANTED] ĐÃ TRAO QUYỀN VIP CHO USER: {target_id} (CHẠY LỆNH ĐÉO CẦN KEY)."
                 )
 
             if cmd == "/admin":
@@ -554,7 +554,7 @@ class ZaloBotCore:
                     save_data(self.data)
                 return (
                     f"🛡️⚡ [ADMIN_GRANTED // ROOT_ELEVATION]\n"
-                    f"🛡️ [ADMIN_GRANTED] ĐÃ NÂNG CẤP QUYỀN ADMIN CHO ID: {target_id}"
+                    f"🛡️ [ADMIN_GRANTED] ĐÃ CẤP QUYỀN ADMIN : {target_id}"
                 )
 
             if cmd == "/unadmin":
