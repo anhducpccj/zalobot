@@ -196,7 +196,7 @@ class DailyKeyManager:
 
 
 # ==========================================
-# TIỆN ÍCH GEMINI AI & THỜI TIẾT
+# TIỆN ÍCH GEMINI AI (TỰ NHẬN MODEL) & THỜI TIẾT
 # ==========================================
 WEATHER_CODE_MAP = {
     0: "Trời quang đãng",
@@ -222,6 +222,74 @@ WEATHER_CODE_MAP = {
     99: "Dông kèm mưa đá mạnh",
 }
 
+_GEMINI_MODEL_CACHE: Dict[str, Tuple[float, List[str]]] = {}
+_GEMINI_MODEL_LOCK = threading.Lock()
+
+
+def _discover_gemini_models(base_url: str, api_key: str) -> List[str]:
+    cache_key = f"{base_url}:{api_key[:10]}"
+    now = time.time()
+    with _GEMINI_MODEL_LOCK:
+        cached = _GEMINI_MODEL_CACHE.get(cache_key)
+        if cached and now < cached[0]:
+            return cached[1]
+
+    discovered: List[str] = []
+    try:
+        list_url = f"{base_url}?pageSize=50"
+        req = request.Request(
+            list_url,
+            headers={
+                "x-goog-api-key": api_key,
+                "User-Agent": "BotAnhDucPC/1.0",
+            },
+            method="GET",
+        )
+        with request.urlopen(req, timeout=8.0) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            models = data.get("models") or []
+            for m in models:
+                if not isinstance(m, dict):
+                    continue
+                methods = m.get("supportedGenerationMethods") or []
+                if "generateContent" not in methods:
+                    continue
+                full_name = str(m.get("name") or "")
+                short_name = full_name.split("/")[-1] if full_name else ""
+                if short_name and "gemini" in short_name.lower() and short_name not in discovered:
+                    discovered.append(short_name)
+    except Exception:
+        pass
+
+    # Sắp xếp ưu tiên model flash / pro mới hơn lên trước
+    def _rank(name: str) -> Tuple[int, str]:
+        low = name.lower()
+        if "flash" in low and "lite" not in low:
+            tier = 0
+        elif "flash" in low:
+            tier = 1
+        elif "pro" in low:
+            tier = 2
+        else:
+            tier = 3
+        return (tier, name)
+
+    discovered.sort(key=_rank, reverse=False)
+    # Đảo lại phần tên để bản số lớn hơn (như 2.5 trước 2.0/1.5) đứng đầu trong cùng tier
+    discovered.sort(key=lambda n: (_rank(n)[0], n), reverse=False)
+    grouped: List[str] = []
+    for tier in (0, 1, 2, 3):
+        same_tier = sorted([x for x in discovered if _rank(x)[0] == tier], reverse=True)
+        grouped.extend(same_tier)
+
+    if not grouped:
+        grouped = ["gemini-2.5-flash", "gemini-2.0-flash"]
+
+    with _GEMINI_MODEL_LOCK:
+        _GEMINI_MODEL_CACHE[cache_key] = (now + 3600.0, grouped)
+
+    return grouped
+
 
 def ask_free_ai(prompt: str) -> str:
     clean_prompt = " ".join((prompt or "").strip().split())
@@ -239,11 +307,11 @@ def ask_free_ai(prompt: str) -> str:
         or GEMINI_API_URL
         or "https://generativelanguage.googleapis.com/v1beta/models"
     ).rstrip("/")
-    model = (
+    configured_model = (
         os.getenv("GEMINI_MODEL")
         or os.getenv("AI_MODEL")
         or GEMINI_MODEL
-        or "gemini-2.5-flash"
+        or ""
     ).strip()
 
     if not api_key:
@@ -256,7 +324,14 @@ def ask_free_ai(prompt: str) -> str:
             f"◈ Chưa có GEMINI_API_KEY (hoặc AI_API_KEY). Hãy đặt biến môi trường trên Render hoặc điền vào bot.py."
         )
 
-    endpoint = f"{base_url}/{parse.quote(model)}:generateContent"
+    auto_models = _discover_gemini_models(base_url, api_key)
+    model_candidates: List[str] = []
+    if configured_model:
+        model_candidates.append(configured_model)
+    for m in auto_models:
+        if m not in model_candidates:
+            model_candidates.append(m)
+
     payload = {
         "systemInstruction": {
             "parts": [
@@ -276,49 +351,55 @@ def ask_free_ai(prompt: str) -> str:
         },
     }
 
-    try:
-        req = request.Request(
-            endpoint,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "x-goog-api-key": api_key,
-                "User-Agent": "BotAnhDucPC/1.0",
-            },
-            method="POST",
-        )
-        with request.urlopen(req, timeout=AI_TIMEOUT_SEC) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            candidates = data.get("candidates") or []
-            if candidates and isinstance(candidates[0], dict):
-                content = candidates[0].get("content") or {}
-                parts = content.get("parts") or []
-                texts = [
-                    p.get("text", "").strip()
-                    for p in parts
-                    if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text").strip()
-                ]
-                answer = "\n".join(texts).strip()
-                if answer:
-                    if len(answer) > 1800:
-                        answer = answer[:1800] + "..."
-                    return (
-                        f"✨🤖 [GEMINI_AI // CONNECTED]\n"
-                        f"╔════════════════════════════════════╗\n"
-                        f"║  ◈ PROMPT  : {clean_prompt[:24]}\n"
-                        f"║  ◈ MODEL   : {model[:24]}\n"
-                        f"╚════════════════════════════════════╝\n"
-                        f"{answer}"
-                    )
-        return "⚠️🤖 [GEMINI_AI // EMPTY_RESPONSE] Gemini phản hồi rỗng, thử lại sau."
-    except error.HTTPError as e:
-        err_body = e.read().decode("utf-8", errors="ignore")
-        return (
-            f"❌🤖 [GEMINI_AI // HTTP_{e.code}]\n"
-            f"◈ Lỗi từ Gemini API (mã {e.code}): {err_body[:240]}"
-        )
-    except Exception as e:
-        return f"⚠️🤖 [GEMINI_AI // CONN_ERR] Lỗi gọi Gemini API: {e}"
+    last_err = ""
+    for model_name in model_candidates[:4]:
+        endpoint = f"{base_url}/{parse.quote(model_name)}:generateContent"
+        try:
+            req = request.Request(
+                endpoint,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": api_key,
+                    "User-Agent": "BotAnhDucPC/1.0",
+                },
+                method="POST",
+            )
+            with request.urlopen(req, timeout=AI_TIMEOUT_SEC) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                candidates = data.get("candidates") or []
+                if candidates and isinstance(candidates[0], dict):
+                    content = candidates[0].get("content") or {}
+                    parts = content.get("parts") or []
+                    texts = [
+                        p.get("text", "").strip()
+                        for p in parts
+                        if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text").strip()
+                    ]
+                    answer = "\n".join(texts).strip()
+                    if answer:
+                        if len(answer) > 1800:
+                            answer = answer[:1800] + "..."
+                        return (
+                            f"✨🤖 [GEMINI_AI // AUTO_MODEL]\n"
+                            f"╔════════════════════════════════════╗\n"
+                            f"║  ◈ PROMPT  : {clean_prompt[:24]}\n"
+                            f"║  ◈ MODEL   : {model_name[:24]}\n"
+                            f"╚════════════════════════════════════╝\n"
+                            f"{answer}"
+                        )
+            last_err = "Phản hồi rỗng"
+        except error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="ignore")
+            last_err = f"HTTP_{e.code}: {err_body[:180]}"
+            if e.code in (400, 403):
+                break
+            continue
+        except Exception as e:
+            last_err = str(e)
+            continue
+
+    return f"⚠️🤖 [GEMINI_AI // ERR] Không gọi được model nào ({last_err})."
 
 
 def get_city_weather(city_query: str) -> str:
