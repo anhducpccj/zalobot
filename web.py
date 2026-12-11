@@ -1,12 +1,3 @@
-"""
-Render Web Service bridge for bot.py.
-
-- Starts the Zalo polling loop in a background thread.
-- Exposes GET / and GET /health for Render health checks.
-- Safely disables launching external SMS/job scripts via ProcessManager.start_job.
-- Does not modify bot.py.
-"""
-
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,32 +5,33 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import bot
 
 
-def disabled_start_job(self, user_id: str, phone: str, duration: str):
-    return False, "Chức năng tác vụ ngoài đang tắt trong bản thử nghiệm."
-
-
-# Prevent bot.py from launching vip.py or any other external process.
-bot.ProcessManager.start_job = disabled_start_job
-
-
-class HealthHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path not in ("/", "/health"):
+class UptimeHandler(BaseHTTPRequestHandler):
+    def _respond(self, send_body: bool) -> None:
+        clean_path = self.path.split("?", 1)[0]
+        if clean_path not in ("/", "/health", "/ping"):
             self.send_error(404)
             return
 
-        body = b"OK - Zalo bot service is running"
+        body = b"OK - BOT IS RUNNING"
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if send_body:
+            self.wfile.write(body)
 
-    def log_message(self, fmt, *args):
-        print("[HTTP]", fmt % args, flush=True)
+    def do_GET(self) -> None:
+        self._respond(send_body=True)
+
+    def do_HEAD(self) -> None:
+        self._respond(send_body=False)
+
+    def log_message(self, fmt, *args) -> None:
+        return
 
 
-def main():
+def main() -> None:
     core = bot.ZaloBotCore()
     client = bot.ZaloHttpClient(bot.ZALO_API_BASE)
 
@@ -52,8 +44,8 @@ def main():
     polling_thread.start()
 
     port = int(os.environ.get("PORT", "10000"))
-    server = ThreadingHTTPServer(("0.0.0.0", port), HealthHandler)
-    print(f"[WEB] Health endpoint listening on port {port}", flush=True)
+    server = ThreadingHTTPServer(("0.0.0.0", port), UptimeHandler)
+    print(f"[WEB_UPTIME] LISTENING ON 0.0.0.0:{port}", flush=True)
     server.serve_forever()
 
 
