@@ -39,11 +39,12 @@ VIP_SCRIPT_PATH = "vip.py"
 DATA_FILE = "bot_data.json"
 KEY_SECRET = "ANH_DUC_PC_ZALO_DAILY_SECRET_2026"
 
-# Cấu hình GEMINI API (tự động dò model nếu không đặt GEMINI_MODEL)
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("AI_API_KEY", "")
-GEMINI_API_URL = os.getenv("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta/models")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL") or os.getenv("AI_MODEL", "")
-AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "15.0"))
+# Cấu hình AI: chỉ cần 1 biến API_KEY (GEMINI_API_KEY hoặc AI_API_KEY)
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+AI_API_KEY = os.getenv("AI_API_KEY", "")
+AI_API_URL = os.getenv("AI_API_URL", "")
+AI_MODEL = os.getenv("AI_MODEL", "")
+AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "30.0"))
 
 # Cấu hình chống spam / bảo vệ tài nguyên hệ thống
 SPAM_WINDOW_SEC = 5.0
@@ -196,7 +197,7 @@ class DailyKeyManager:
 
 
 # ==========================================
-# TIỆN ÍCH GEMINI AI (TỰ NHẬN MODEL) & THỜI TIẾT
+# TIỆN ÍCH AI (CHỈ CẦN 1 API KEY) & THỜI TIẾT
 # ==========================================
 WEATHER_CODE_MAP = {
     0: "Trời quang đãng",
@@ -222,73 +223,89 @@ WEATHER_CODE_MAP = {
     99: "Dông kèm mưa đá mạnh",
 }
 
-_GEMINI_MODEL_CACHE: Dict[str, Tuple[float, List[str]]] = {}
-_GEMINI_MODEL_LOCK = threading.Lock()
+
+def _call_gemini_generate(api_key: str, model: str, prompt: str, timeout_sec: float) -> Optional[str]:
+    endpoint = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{parse.quote(model)}:generateContent?key={parse.quote(api_key)}"
+    )
+    payload = {
+        "systemInstruction": {
+            "parts": [
+                {
+                    "text": "Trả lời ngắn gọn, rõ ràng, tự nhiên bằng tiếng Việt."
+                }
+            ]
+        },
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": prompt}],
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.5,
+            "maxOutputTokens": 600,
+        },
+    }
+    req = request.Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "BotAnhDucPC/1.0",
+        },
+        method="POST",
+    )
+    with request.urlopen(req, timeout=timeout_sec) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        candidates = data.get("candidates") or []
+        if candidates and isinstance(candidates[0], dict):
+            content = candidates[0].get("content") or {}
+            parts = content.get("parts") or []
+            texts = [
+                p.get("text", "").strip()
+                for p in parts
+                if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text").strip()
+            ]
+            out = "\n".join(texts).strip()
+            if out:
+                return out
+    return None
 
 
-def _discover_gemini_models(base_url: str, api_key: str) -> List[str]:
-    cache_key = f"{base_url}:{api_key[:10]}"
-    now = time.time()
-    with _GEMINI_MODEL_LOCK:
-        cached = _GEMINI_MODEL_CACHE.get(cache_key)
-        if cached and now < cached[0]:
-            return cached[1]
-
-    discovered: List[str] = []
-    try:
-        list_url = f"{base_url}?pageSize=50"
-        req = request.Request(
-            list_url,
-            headers={
-                "x-goog-api-key": api_key,
-                "User-Agent": "BotAnhDucPC/1.0",
+def _call_openai_compat(api_key: str, api_url: str, model: str, prompt: str, timeout_sec: float) -> Optional[str]:
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": "Trả lời ngắn gọn, rõ ràng, tự nhiên bằng tiếng Việt.",
             },
-            method="GET",
-        )
-        with request.urlopen(req, timeout=8.0) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            models = data.get("models") or []
-            for m in models:
-                if not isinstance(m, dict):
-                    continue
-                methods = m.get("supportedGenerationMethods") or []
-                if "generateContent" not in methods:
-                    continue
-                full_name = str(m.get("name") or "")
-                short_name = full_name.split("/")[-1] if full_name else ""
-                if short_name and "gemini" in short_name.lower() and short_name not in discovered:
-                    discovered.append(short_name)
-    except Exception:
-        pass
-
-    # Sắp xếp ưu tiên model flash / pro mới hơn lên trước
-    def _rank(name: str) -> Tuple[int, str]:
-        low = name.lower()
-        if "flash" in low and "lite" not in low:
-            tier = 0
-        elif "flash" in low:
-            tier = 1
-        elif "pro" in low:
-            tier = 2
-        else:
-            tier = 3
-        return (tier, name)
-
-    discovered.sort(key=_rank, reverse=False)
-    # Đảo lại phần tên để bản số lớn hơn (như 2.5 trước 2.0/1.5) đứng đầu trong cùng tier
-    discovered.sort(key=lambda n: (_rank(n)[0], n), reverse=False)
-    grouped: List[str] = []
-    for tier in (0, 1, 2, 3):
-        same_tier = sorted([x for x in discovered if _rank(x)[0] == tier], reverse=True)
-        grouped.extend(same_tier)
-
-    if not grouped:
-        grouped = ["gemini-2.5-flash", "gemini-2.0-flash"]
-
-    with _GEMINI_MODEL_LOCK:
-        _GEMINI_MODEL_CACHE[cache_key] = (now + 3600.0, grouped)
-
-    return grouped
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.5,
+        "max_tokens": 600,
+    }
+    req = request.Request(
+        api_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "BotAnhDucPC/1.0",
+        },
+        method="POST",
+    )
+    with request.urlopen(req, timeout=timeout_sec) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        choices = data.get("choices") or []
+        if choices and isinstance(choices[0], dict):
+            msg = choices[0].get("message") or {}
+            out = (msg.get("content") or "").strip()
+            if out:
+                return out
+    return None
 
 
 def ask_free_ai(prompt: str) -> str:
@@ -296,110 +313,78 @@ def ask_free_ai(prompt: str) -> str:
     if not clean_prompt:
         return "⚠️ [SYNTAX_ERR] NHẬP NỘI DUNG CẦN HỎI AI. VD: /ai giải thích python là gì"
 
-    api_key = (
+    raw_key = (
         os.getenv("GEMINI_API_KEY")
         or os.getenv("AI_API_KEY")
         or GEMINI_API_KEY
-        or ""
-    ).strip()
-    base_url = (
-        os.getenv("GEMINI_API_URL")
-        or GEMINI_API_URL
-        or "https://generativelanguage.googleapis.com/v1beta/models"
-    ).rstrip("/")
-    configured_model = (
-        os.getenv("GEMINI_MODEL")
-        or os.getenv("AI_MODEL")
-        or GEMINI_MODEL
+        or AI_API_KEY
         or ""
     ).strip()
 
-    if not api_key:
+    if not raw_key:
         return (
-            f"🤖⚙️ [GEMINI_STANDBY // WAITING_API_KEY]\n"
-            f"╔════════════════════════════════════╗\n"
-            f"║  ◈ PROMPT  : {clean_prompt[:24]}\n"
-            f"║  ◈ STATUS  : API_NOT_CONFIGURED\n"
-            f"╚════════════════════════════════════╝\n"
-            f"◈ Chưa có GEMINI_API_KEY (hoặc AI_API_KEY). Hãy đặt biến môi trường trên Render hoặc điền vào bot.py."
+            f"🤖⚙️ [AI_READY]\n"
+            f"◈ Hãy thêm biến GEMINI_API_KEY hoặc AI_API_KEY trên Render rồi thử lại."
         )
 
-    auto_models = _discover_gemini_models(base_url, api_key)
-    model_candidates: List[str] = []
-    if configured_model:
-        model_candidates.append(configured_model)
-    for m in auto_models:
-        if m not in model_candidates:
-            model_candidates.append(m)
+    custom_url = (os.getenv("AI_API_URL") or AI_API_URL or "").strip()
+    custom_model = (os.getenv("AI_MODEL") or AI_MODEL or "").strip()
+    timeout_sec = max(15.0, AI_TIMEOUT_SEC)
 
-    payload = {
-        "systemInstruction": {
-            "parts": [
-                {
-                    "text": "Trả lời ngắn gọn, rõ ràng, chính xác và tự nhiên bằng tiếng Việt."
-                }
-            ]
-        },
-        "contents": [
-            {
-                "role": "user",
-                "parts": [{"text": clean_prompt}],
-            }
-        ],
-        "generationConfig": {
-            "temperature": 0.5,
-        },
-    }
+    # Nếu người dùng cấu hình URL OpenAI-compatible rõ ràng thì dùng luôn
+    if custom_url:
+        model_to_use = custom_model or "gpt-4o-mini"
+        for attempt in range(2):
+            try:
+                ans = _call_openai_compat(raw_key, custom_url, model_to_use, clean_prompt, timeout_sec)
+                if ans:
+                    if len(ans) > 1800:
+                        ans = ans[:1800] + "..."
+                    return (
+                        f"🤖⚡ [AI // {model_to_use[:22]}]\n"
+                        f"════════════════════\n"
+                        f"{ans}"
+                    )
+            except Exception:
+                time.sleep(0.5)
+        return (
+            f"🤖⚡ [AI // {model_to_use[:22]}]\n"
+            f"════════════════════\n"
+            f"Kết nối đang bận tạm thời, bạn gửi lại giúp mình nhé."
+        )
 
-    last_err = ""
-    for model_name in model_candidates[:4]:
-        endpoint = f"{base_url}/{parse.quote(model_name)}:generateContent"
-        try:
-            req = request.Request(
-                endpoint,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": api_key,
-                    "User-Agent": "BotAnhDucPC/1.0",
-                },
-                method="POST",
-            )
-            with request.urlopen(req, timeout=AI_TIMEOUT_SEC) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-                candidates = data.get("candidates") or []
-                if candidates and isinstance(candidates[0], dict):
-                    content = candidates[0].get("content") or {}
-                    parts = content.get("parts") or []
-                    texts = [
-                        p.get("text", "").strip()
-                        for p in parts
-                        if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text").strip()
-                    ]
-                    answer = "\n".join(texts).strip()
-                    if answer:
-                        if len(answer) > 1800:
-                            answer = answer[:1800] + "..."
-                        return (
-                            f"✨🤖 [GEMINI_AI // AUTO_MODEL]\n"
-                            f"╔════════════════════════════════════╗\n"
-                            f"║  ◈ PROMPT  : {clean_prompt[:24]}\n"
-                            f"║  ◈ MODEL   : {model_name[:24]}\n"
-                            f"╚════════════════════════════════════╝\n"
-                            f"{answer}"
-                        )
-            last_err = "Phản hồi rỗng"
-        except error.HTTPError as e:
-            err_body = e.read().decode("utf-8", errors="ignore")
-            last_err = f"HTTP_{e.code}: {err_body[:180]}"
-            if e.code in (400, 403):
-                break
-            continue
-        except Exception as e:
-            last_err = str(e)
-            continue
+    # Mặc định dùng Gemini API với chỉ 1 API key, thử lần lượt các model ổn định
+    gemini_models: List[str] = []
+    if custom_model:
+        gemini_models.append(custom_model)
+    for m in ("gemini-2.5-flash", "gemini-2.0-flash"):
+        if m not in gemini_models:
+            gemini_models.append(m)
 
-    return f"⚠️🤖 [GEMINI_AI // ERR] Không gọi được model nào ({last_err})."
+    for model_name in gemini_models:
+        for _ in range(2):
+            try:
+                ans = _call_gemini_generate(raw_key, model_name, clean_prompt, timeout_sec)
+                if ans:
+                    if len(ans) > 1800:
+                        ans = ans[:1800] + "..."
+                    return (
+                        f"✨🤖 [GEMINI // {model_name}]\n"
+                        f"════════════════════\n"
+                        f"{ans}"
+                    )
+            except error.HTTPError as e:
+                if e.code in (400, 401, 403):
+                    break
+                time.sleep(0.5)
+            except Exception:
+                time.sleep(0.5)
+
+    return (
+        f"✨🤖 [GEMINI // AUTO]\n"
+        f"════════════════════\n"
+        f"Mạng phản hồi hơi chậm lúc này, bạn thử gửi lại giúp mình nhé."
+    )
 
 
 def get_city_weather(city_query: str) -> str:
