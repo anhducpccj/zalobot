@@ -39,6 +39,26 @@ VIP_SCRIPT_PATH = "vip.py"
 DATA_FILE = "bot_data.json"
 KEY_SECRET = "ANH_DUC_PC_ZALO_DAILY_SECRET_2026"
 
+# Cấu hình chống spam / bảo vệ tài nguyên hệ thống
+SPAM_WINDOW_SEC = 5.0
+SPAM_MAX_CMDS = 4
+SPAM_STRIKE_LIMIT = 3
+SPAM_TEMP_LOCK_SEC = 30
+MAX_JOBS_PER_USER = 3
+MAX_TOTAL_JOBS = 20
+
+
+# ==========================================
+# TIỆN ÍCH CHE SỐ & ĐỊNH DẠNG HACKER
+# ==========================================
+def mask_phone(phone: str) -> str:
+    s = str(phone or "").strip()
+    if len(s) >= 4:
+        return f"{s[:2]}*******{s[-2:]}"
+    if len(s) > 0:
+        return f"{s[0]}*******"
+    return "*******"
+
 
 # ==========================================
 # LƯU TRỮ DỮ LIỆU (VIP, BAN & ADMIN)
@@ -63,6 +83,57 @@ def load_data() -> dict:
 def save_data(data: dict) -> None:
     with open(DATA_FILE, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+# ==========================================
+# CHỐNG SPAM & PHÁ RỐI HỆ THỐNG
+# ==========================================
+class AntiSpamGuard:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._timestamps: Dict[str, List[float]] = {}
+        self._strikes: Dict[str, int] = {}
+        self._locked_until: Dict[str, float] = {}
+
+    def check(self, user_id: str) -> Tuple[bool, Optional[str]]:
+        uid = str(user_id)
+        now = time.time()
+        with self._lock:
+            locked_end = self._locked_until.get(uid, 0.0)
+            if now < locked_end:
+                remain = int(locked_end - now) + 1
+                return False, (
+                    f"🛡️⚡ [ANTI_SPAM // RATE_LIMIT_LOCK] ⚡🛡️\n"
+                    f"╔════════════════════════════════════╗\n"
+                    f"║  ◈ TARGET ID : {uid}\n"
+                    f"║  ◈ COOLDOWN  : {remain}S\n"
+                    f"║  ◈ STATUS    : TEMP_BLOCKED\n"
+                    f"╚════════════════════════════════════╝\n"
+                    f"🔥 SPAM ÍT THÔI BẠN TRẺ, HỆ THỐNG ĐANG KHÓA TẠM THỜI TRÁNH QUÁ TẢI!"
+                )
+
+            hist = [t for t in self._timestamps.get(uid, []) if now - t <= SPAM_WINDOW_SEC]
+            hist.append(now)
+            self._timestamps[uid] = hist
+
+            if len(hist) > SPAM_MAX_CMDS:
+                self._timestamps[uid] = []
+                strikes = self._strikes.get(uid, 0) + 1
+                self._strikes[uid] = strikes
+                lock_sec = SPAM_TEMP_LOCK_SEC * strikes
+                self._locked_until[uid] = now + lock_sec
+                print(f"[ANTI_SPAM] LOCK USER {uid} FOR {lock_sec}S (STRIKE #{strikes})", flush=True)
+                return False, (
+                    f"🛡️⚡ [ANTI_SPAM // FLOOD_DETECTED] ⚡🛡️\n"
+                    f"╔════════════════════════════════════╗\n"
+                    f"║  ◈ TARGET ID : {uid}\n"
+                    f"║  ◈ STRIKE    : #{strikes}\n"
+                    f"║  ◈ PENALTY   : LOCK {lock_sec}S\n"
+                    f"╚════════════════════════════════════╝\n"
+                    f"⚡ PHÁT HIỆN SPAM LỆNH GÂY RỐI HỆ THỐNG — TẠM KHÓA {lock_sec}S!"
+                )
+
+            return True, None
 
 
 # ==========================================
@@ -133,15 +204,37 @@ class ProcessManager:
         for k in finished_keys:
             del self.running[k]
 
-    def start_job(self, user_id: str, phone: str, duration: str) -> Tuple[bool, str]:
+    def start_job(self, user_id: str, phone: str, duration: str, is_admin: bool = False) -> Tuple[bool, str]:
         with self._lock:
             self._cleanup_finished_locked()
+            masked = mask_phone(phone)
             job_key = (user_id, phone)
+
             if job_key in self.running:
                 return (
                     False,
-                    f"[DUPLICATE_JOB] SỐ {phone} ĐANG DC PHÁ RỒI. GÕ /stop {phone} ĐỂ DÙNG PHÁ TRƯỚC.",
+                    f"⚡⚠️ [DUPLICATE_JOB // ACTIVE_NODE]\n"
+                    f"╔════════════════════════════════════╗\n"
+                    f"║  ◈ TARGET  : {masked}\n"
+                    f"║  ◈ TIME    : {self.running[job_key]['time']}\n"
+                    f"╚════════════════════════════════════╝\n"
+                    f"[DUPLICATE_JOB] SỐ {masked} ĐANG DC PHÁ RỒI. GÕ /stop {phone} ĐỂ DÙNG PHÁ TRƯỚC.",
                 )
+
+            if not is_admin:
+                user_jobs = sum(1 for (uid, _) in self.running if uid == user_id)
+                if user_jobs >= MAX_JOBS_PER_USER:
+                    return (
+                        False,
+                        f"🛡️⚠️ [QUOTA_EXCEEDED // ANTI_FLOOD]\n"
+                        f"◈ BẠN ĐANG CHẠY TỐI ĐA {MAX_JOBS_PER_USER} TIẾN TRÌNH. DÙNG /stop <SỐ> ĐỂ NGẮT BỚT TRƯỚC.",
+                    )
+                if len(self.running) >= MAX_TOTAL_JOBS:
+                    return (
+                        False,
+                        f"🛡️⚠️ [SYSTEM_SATURATED // OVERLOAD_GUARD]\n"
+                        f"◈ HỆ THỐNG ĐANG ĐẠT NGƯỠNG {MAX_TOTAL_JOBS} TIẾN TRÌNH ĐỂ CHỐNG SẬP. THỬ LẠI SAU ÍT PHÚT.",
+                    )
 
             try:
                 proc = subprocess.Popen(
@@ -156,28 +249,41 @@ class ProcessManager:
             self.running[job_key] = {
                 "proc": proc,
                 "phone": phone,
+                "masked": masked,
                 "time": str(duration),
                 "started_at": time.time(),
             }
             return True, (
-                f"⚡ [EXEC_SUCCESS] ĐÃ PHÁ NÁT SỐ\n"
-                f"◈ PAYLOAD : PYTHON3 {VIP_SCRIPT_PATH.upper()} {phone} {duration}\n"
-                f"◈ PID     : {proc.pid}\n"
-                f"◈ STATUS  : RUNNING_BACKGROUND"
+                f"⚡☢️ [EXEC_SUCCESS // CYBER_STRIKE] ☢️⚡\n"
+                f"╔════════════════════════════════════╗\n"
+                f"║  ◈ TARGET  : {masked}\n"
+                f"║  ◈ TIME    : {duration}\n"
+                f"║  ◈ PID     : {proc.pid}\n"
+                f"║  ◈ PAYLOAD : PYTHON3 {VIP_SCRIPT_PATH.upper()} {masked} {duration}\n"
+                f"║  ◈ STATUS  : RUNNING_BACKGROUND\n"
+                f"╚════════════════════════════════════╝\n"
+                f"⚡ [EXEC_SUCCESS] ĐÃ PHÁ NÁT SỐ"
             )
 
     def stop_user_phone(self, user_id: str, phone: str) -> Tuple[bool, str]:
         with self._lock:
             self._cleanup_finished_locked()
+            masked = mask_phone(phone)
             job_key = (user_id, phone)
             info = self.running.get(job_key)
             if not info:
                 return (
                     False,
-                    f"[NO_TARGET] KHÔNG CÓ SỐ NÀO CỦA BẠN ĐANG CHẠY {phone}. CHỈ CHỦ NÀO ĐAG PHÁ ĐƯỢC DỪNG SỐ ĐÓ.",
+                    f"☠️⚠️ [NO_TARGET // NOT_FOUND]\n"
+                    f"╔════════════════════════════════════╗\n"
+                    f"║  ◈ TARGET  : {masked}\n"
+                    f"║  ◈ OWNER   : {user_id}\n"
+                    f"╚════════════════════════════════════╝\n"
+                    f"[NO_TARGET] KHÔNG CÓ SỐ NÀO CỦA BẠN ĐANG CHẠY {masked}. CHỈ CHỦ NÀO ĐAG PHÁ ĐƯỢC DỪNG SỐ ĐÓ.",
                 )
 
             proc = info["proc"]
+            elapsed = int(time.time() - info.get("started_at", time.time()))
             try:
                 proc.terminate()
                 proc.wait(timeout=3)
@@ -187,7 +293,15 @@ class ProcessManager:
                 except Exception:
                     pass
             del self.running[job_key]
-            return True, f"☠️ [KILL_SUCCESS] ĐÃ HỦY PHÁ SỐ {phone} CỦA BẠN."
+            return True, (
+                f"☠️⚡ [KILL_SUCCESS // TARGET_TERMINATED]\n"
+                f"╔════════════════════════════════════╗\n"
+                f"║  ◈ TARGET  : {masked}\n"
+                f"║  ◈ TIME    : {info['time']} (ĐÃ CHẠY ~{elapsed}S)\n"
+                f"║  ◈ PID     : {proc.pid}\n"
+                f"╚════════════════════════════════════╝\n"
+                f"☠️ [KILL_SUCCESS] ĐÃ HỦY PHÁ SỐ {masked} CỦA BẠN."
+            )
 
     def stop_all(self) -> int:
         with self._lock:
@@ -216,6 +330,7 @@ class ZaloBotCore:
         self.data = load_data()
         self.key_mgr = DailyKeyManager(KEY_SECRET)
         self.proc_mgr = ProcessManager()
+        self.anti_spam = AntiSpamGuard()
         self.bot_active: bool = True
         self.verified_users: Dict[str, str] = {}
         self.notify_admin_cb = notify_admin_cb
@@ -258,11 +373,12 @@ class ZaloBotCore:
     @staticmethod
     def roast_unauthorized(uid: str, cmd: str) -> str:
         return (
-            f"💀 [ACCESS_DENIED // INTRUSION_DETECTED] 💀\n"
-            f"╔══════════════════════════════╗\n"
-            f"║ ◈ TARGET ID : {uid}\n"
-            f"║ ◈ COMMAND : {cmd.upper()}\n"
-            f"╚══════════════════════════════╝\n"
+            f"💀⚡ [ACCESS_DENIED // INTRUSION_DETECTED] ⚡💀\n"
+            f"╔════════════════════════════════════╗\n"
+            f"║  ◈ TARGET ID : {uid}\n"
+            f"║  ◈ COMMAND   : {cmd.upper()}\n"
+            f"║  ◈ SECURITY  : ROOT_SHIELD_ACTIVE\n"
+            f"╚════════════════════════════════════╝\n"
             f"🔥 MÀY LÀ CÁI THÁ GÌ MÀ ĐÒI ĐỤNG VÀO LỆNH CỦA ADMIN {BOT_NAME}? BỚT NGÁO LẠI, QUAY VỀ ĐÚNG PHẬN QUYỀN CỦA MÀY ĐI!"
         )
 
@@ -272,6 +388,7 @@ class ZaloBotCore:
             f"☢️🔥 [ CYBER_TERMINAL // {BOT_NAME} ] 🔥☢️\n"
             "╔════════════════════════════════════╗\n"
             "║  ⚡ ROOT SYSTEM ONLINE // v3.0.7 ⚡  ║\n"
+            "║  🛡️ ANTI-SPAM & SHIELD : ENABLED  ║\n"
             "╚════════════════════════════════════╝\n"
             "🟣 ▸ [ USER_EXPLOIT_COMMANDS ]:\n"
             "  🟢 /lenh (HOẶC ?lenh) ──▶ MỞ BẢNG LỆNH\n"
@@ -312,10 +429,20 @@ class ZaloBotCore:
         cmd = parts[0].lower()
         args = parts[1:]
 
+        # 0. Chống spam / phá rối hệ thống (Admin miễn khóa)
+        if not self.is_admin(uid):
+            allowed, spam_msg = self.anti_spam.check(uid)
+            if not allowed:
+                return spam_msg
+
         # 1. Kiểm tra BAN (Admin không bị ban)
         if not self.is_admin(uid) and self.is_banned(uid):
             return (
-                f"🚫 [BANNED_ENTITY]\n"
+                f"🚫⚡ [BANNED_ENTITY // BLACKLIST]\n"
+                f"╔════════════════════════════════════╗\n"
+                f"║  ◈ TARGET ID : {uid}\n"
+                f"║  ◈ STATUS    : PERMANENT_BAN\n"
+                f"╚════════════════════════════════════╝\n"
                 f"◈ ID {uid} ĐÃ BỊ ĐƯA VÀO BLACKLIST. CÚT KHỎI HỆ THỐNG NGAY!"
             )
 
@@ -342,28 +469,42 @@ class ZaloBotCore:
                     )
                 return (
                     f"🔑🛡️ [ADMIN_KEY_VAULT // {self.key_mgr.current_date}] 🛡️🔑\n"
-                    f"◈ KEY HÔM NAY : {today_key}\n"
+                    f"╔════════════════════════════════════╗\n"
+                    f"║  ◈ KEY HÔM NAY : {today_key}\n"
+                    f"╚════════════════════════════════════╝\n"
                     f"◈ DANH SÁCH USER ĐÃ XIN KEY (GẦN NHẤT):\n{log_lines}"
                 )
 
             if cmd == "/off":
                 self.bot_active = False
                 return (
-                    f"⏸️ [SYSTEM_STANDBY // OFF]\n"
+                    f"⏸️💤 [SYSTEM_STANDBY // OFF]\n"
+                    f"╔════════════════════════════════════╗\n"
+                    f"║  ◈ MODE      : MAINTENANCE_OFF\n"
+                    f"║  ◈ EXEC_JOB  : BLOCKED\n"
+                    f"╚════════════════════════════════════╝\n"
                     f"◈ BOT ĐÃ CHUYỂN SANG CHẾ ĐỘ OFF ĐG BẢO TRÌ QUAY LẠI SAU."
                 )
 
             if cmd == "/on":
                 self.bot_active = True
                 return (
-                    f"⚡ [SYSTEM_ONLINE // ON]\n"
+                    f"⚡🟢 [SYSTEM_ONLINE // ON]\n"
+                    f"╔════════════════════════════════════╗\n"
+                    f"║  ◈ MODE      : ACTIVE_ROOT\n"
+                    f"║  ◈ EXEC_JOB  : READY\n"
+                    f"╚════════════════════════════════════╝\n"
                     f"◈ BOT ĐÃ BẬT TOÀN BỘ LỆNH SẴN SÀNG HOẠT ĐỘNG."
                 )
 
             if is_admin_stop_all:
                 count = self.proc_mgr.stop_all()
                 return (
-                    f"☠️ [ROOT_KILL_ALL]\n"
+                    f"☠️🔥 [ROOT_KILL_ALL // PURGE]\n"
+                    f"╔════════════════════════════════════╗\n"
+                    f"║  ◈ KILLED    : {count} PROCESS\n"
+                    f"║  ◈ AUTHORITY : ROOT_ADMIN\n"
+                    f"╚════════════════════════════════════╝\n"
                     f"◈ ADMIN DỪNG HẾT CÁC HOẠT ĐỘNG ĐANG CHẠY RỒI ({count} [-_-])."
                 )
 
@@ -376,7 +517,11 @@ class ZaloBotCore:
                 if target_id not in self.data["ban"]:
                     self.data["ban"].append(target_id)
                     save_data(self.data)
-                return f"🔨 [BANNED] ĐÃ KHÓA MÕM ID: {target_id}"
+                return (
+                    f"🔨🚫 [BANNED // TARGET_LOCKED]\n"
+                    f"◈ ID {target_id} ĐÃ VÀO BLACKLIST.\n"
+                    f"🔨 [BANNED] ĐÃ KHÓA MÕM ID: {target_id}"
+                )
 
             if cmd == "/unban":
                 if len(args) < 1:
@@ -385,14 +530,20 @@ class ZaloBotCore:
                 if target_id in self.data["ban"]:
                     self.data["ban"].remove(target_id)
                     save_data(self.data)
-                return f"🔓 [UNBANNED] ĐÃ MỞ KHÓA CHO ID: {target_id}"
+                return (
+                    f"🔓🟢 [UNBANNED // ACCESS_RESTORED]\n"
+                    f"🔓 [UNBANNED] ĐÃ MỞ KHÓA CHO ID: {target_id}"
+                )
 
             if is_admin_vip_grant:
                 target_id = args[0].strip()
                 if target_id not in self.data["vip"]:
                     self.data["vip"].append(target_id)
                     save_data(self.data)
-                return f"👑 [VIP_GRANTED] ĐÃ TRAO QUYỀN VIP CHO ID: {target_id} (CHẠY LỆNH ĐÉO CẦN KEY)."
+                return (
+                    f"👑⚡ [VIP_GRANTED // PRIVILEGE_UP]\n"
+                    f"👑 [VIP_GRANTED] ĐÃ TRAO QUYỀN VIP CHO ID: {target_id} (CHẠY LỆNH ĐÉO CẦN KEY)."
+                )
 
             if cmd == "/admin":
                 if len(args) < 1:
@@ -401,7 +552,10 @@ class ZaloBotCore:
                 if target_id not in self.data["admin"] and not self.is_root_admin(target_id):
                     self.data["admin"].append(target_id)
                     save_data(self.data)
-                return f"🛡️ [ADMIN_GRANTED] ĐÃ NÂNG CẤP QUYỀN ADMIN CHO ID: {target_id}"
+                return (
+                    f"🛡️⚡ [ADMIN_GRANTED // ROOT_ELEVATION]\n"
+                    f"🛡️ [ADMIN_GRANTED] ĐÃ NÂNG CẤP QUYỀN ADMIN CHO ID: {target_id}"
+                )
 
             if cmd == "/unadmin":
                 if len(args) < 1:
@@ -412,12 +566,19 @@ class ZaloBotCore:
                 if target_id in self.data["admin"]:
                     self.data["admin"].remove(target_id)
                     save_data(self.data)
-                return f"📉 [ADMIN_REVOKED] ĐÃ TƯỚC QUYỀN ADMIN CỦA ID: {target_id}"
+                return (
+                    f"📉⚠️ [ADMIN_REVOKED // PRIVILEGE_DOWN]\n"
+                    f"📉 [ADMIN_REVOKED] ĐÃ TƯỚC QUYỀN ADMIN CỦA ID: {target_id}"
+                )
 
         # 4. Nếu bot đang OFF -> vẫn phản hồi nhưng chỉ báo đang OFF
         if not self.bot_active:
             return (
-                f"💤 [BOT_OFFLINE]\n"
+                f"💤⏸️ [BOT_OFFLINE // STANDBY]\n"
+                f"╔════════════════════════════════════╗\n"
+                f"║  ◈ SYSTEM    : {BOT_NAME}\n"
+                f"║  ◈ STATE     : OFF\n"
+                f"╚════════════════════════════════════╝\n"
                 f"◈ HỆ THỐNG ĐANG Ở TRẠNG THÁI OFF. KHÔNG THỰC THI. CHỜ ADMIN BẬT LẠI (/on)."
             )
 
@@ -426,15 +587,27 @@ class ZaloBotCore:
             return self.menu_text()
 
         if cmd == "/id":
-            return f"🆔 [USER_IDENTITY]\n◈ ZALO ID CỦA BẠN: {uid}"
+            return (
+                f"🆔⚡ [USER_IDENTITY // NODE_INFO]\n"
+                f"╔════════════════════════════════════╗\n"
+                f"║  ◈ ZALO ID   : {uid}\n"
+                f"╚════════════════════════════════════╝\n"
+                f"◈ ZALO ID CỦA BẠN: {uid}"
+            )
 
         if cmd == "/vip":
             if self.is_admin(uid):
-                return f"👑 [ROOT_STATUS]\n◈ ID {uid} LÀ ADMIN HỆ THỐNG, QUYỀN TỐI CAO."
+                return (
+                    f"👑⚡ [ROOT_STATUS // GOD_MODE]\n"
+                    f"◈ ID {uid} LÀ ADMIN HỆ THỐNG, QUYỀN TỐI CAO."
+                )
             if self.is_vip(uid):
-                return f"👑 [VIP_STATUS]\n◈ ID {uid} ĐANG SỞ HỮU VIP. CHẠY LỆNH ĐÉO CẦN KEY."
+                return (
+                    f"👑🟢 [VIP_STATUS // BYPASS_KEY]\n"
+                    f"◈ ID {uid} ĐANG SỞ HỮU VIP. CHẠY LỆNH ĐÉO CẦN KEY."
+                )
             return (
-                f"❌ [NO_VIP]\n"
+                f"❌🔴 [NO_VIP // STANDARD_USER]\n"
                 f"◈ ID {uid} CHƯA CÓ VIP. DÙNG /laykey ĐỂ XIN KEY TỪ ADMIN HOẶC GỬI /id CHO ADMIN."
             )
 
@@ -442,10 +615,12 @@ class ZaloBotCore:
             entry = self.key_mgr.record_user_key_request(uid)
             if callable(self.notify_admin_cb):
                 admin_alert = (
-                    f"🚨 [KEY_ALERT // USER_REQUEST]\n"
-                    f"◈ USER ID : {entry['user_id']}\n"
-                    f"◈ TIME    : {entry['time']}\n"
-                    f"◈ KEY DAY : {entry['key']}"
+                    f"🚨⚡ [KEY_ALERT // USER_REQUEST] ⚡🚨\n"
+                    f"╔════════════════════════════════════╗\n"
+                    f"║  ◈ USER ID : {entry['user_id']}\n"
+                    f"║  ◈ TIME    : {entry['time']}\n"
+                    f"║  ◈ KEY DAY : {entry['key']}\n"
+                    f"╚════════════════════════════════════╝"
                 )
                 for aid in self.get_all_admin_ids():
                     try:
@@ -453,9 +628,12 @@ class ZaloBotCore:
                     except Exception:
                         pass
 
-            # Không hiện key cho khách — chỉ Admin mới có key và biết ai lấy key
             return (
-                f"🔒 [KEY_LOCKED // ADMIN_ONLY]\n"
+                f"🔒🛡️ [KEY_LOCKED // ADMIN_ONLY]\n"
+                f"╔════════════════════════════════════╗\n"
+                f"║  ◈ REQUESTER : {uid}\n"
+                f"║  ◈ KEY VIEW  : HIDDEN_TO_USER\n"
+                f"╚════════════════════════════════════╝\n"
                 f"◈ KEY KHÔNG HIỂN THỊ CHO USER.\n"
                 f"◈ HỆ THỐNG ĐÃ BÁO ID {uid} LÊN ADMIN.\n"
                 f"◈ CHỈ ADMIN MỚI CÓ KEY VÀ BIẾT AI LẤY KEY. LIÊN HỆ ADMIN ĐỂ NHẬN KEY."
@@ -468,10 +646,18 @@ class ZaloBotCore:
             today_key = self.key_mgr.get_key()
             if input_key == today_key:
                 self.verified_users[uid] = self.key_mgr.current_date
-                return "✅ [AUTH_OK] KÍCH HOẠT KEY THÀNH CÔNG. BẠN CÓ THỂ CHẠY LỆNH TRONG HÔM NAY."
-            return "❌ [AUTH_FAIL] KEY SAI HOẶC ĐÃ ĐỔI."
+                return (
+                    f"✅🟢 [AUTH_OK // SESSION_UNLOCKED]\n"
+                    f"✅ [AUTH_OK] KÍCH HOẠT KEY THÀNH CÔNG. BẠN CÓ THỂ CHẠY LỆNH TRONG HÔM NAY."
+                )
+            return (
+                f"❌🔴 [AUTH_FAIL // INVALID_KEY]\n"
+                f"❌ [AUTH_FAIL] KEY SAI HOẶC ĐÃ ĐỔI."
+            )
 
         if cmd == "/stop":
+            if len(args) < 1:
+                return "⚠️ [SYNTAX_ERR] DÙNG ĐÚNG CÚ PHÁP: /stop <SỐ>"
             phone = args[0].strip()
             _, msg = self.proc_mgr.stop_user_phone(uid, phone)
             return msg
@@ -488,12 +674,17 @@ class ZaloBotCore:
 
             if not self.can_run_without_key(uid):
                 return (
-                    "🔒 [KEY_REQUIRED]\n"
+                    "🔒⚠️ [KEY_REQUIRED // ACCESS_GATED]\n"
+                    "╔════════════════════════════════════╗\n"
+                    "║  ◈ TARGET  : " + mask_phone(phone) + "\n"
+                    "║  ◈ TIME    : " + duration + "\n"
+                    "║  ◈ AUTH    : UNAUTHORIZED\n"
+                    "╚════════════════════════════════════╝\n"
                     "◈ BẠN CHƯA CÓ VIP VÀ CHƯA NHẬP KEY HỢP LỆ HÔM NAY.\n"
                     "◈ DÙNG /laykey ĐỂ BÁO ADMIN LẤY KEY -> NHẬP /key <MÃ_KEY> HOẶC LÊN VIP."
                 )
 
-            _, msg = self.proc_mgr.start_job(uid, phone, duration)
+            _, msg = self.proc_mgr.start_job(uid, phone, duration, is_admin=self.is_admin(uid))
             return msg
 
         return f"❓ [UNKNOWN_CMD] LỆNH '{cmd.upper()}' KHÔNG TỒN TẠI. GÕ /lenh ĐỂ XEM MENU."
