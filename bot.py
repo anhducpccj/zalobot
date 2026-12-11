@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 from typing import Dict, List, Optional, Tuple
-from urllib import error, request
+from urllib import error, parse, request
 
 # ==========================================
 # CẤU HÌNH BOT ANH ĐỨC PC (ZALO BOT API)
@@ -187,6 +187,133 @@ class DailyKeyManager:
             flush=True,
         )
         return entry
+
+
+# ==========================================
+# TIỆN ÍCH AI MIỄN PHÍ & THỜI TIẾT (NO KEY)
+# ==========================================
+WEATHER_CODE_MAP = {
+    0: "Trời quang đãng",
+    1: "Ít mây",
+    2: "Mây rải rác",
+    3: "Nhiều mây / u ám",
+    45: "Có sương mù",
+    48: "Sương mù đóng băng",
+    51: "Mưa phùn nhẹ",
+    53: "Mưa phùn vừa",
+    55: "Mưa phùn dày",
+    61: "Mưa nhỏ",
+    63: "Mưa vừa",
+    65: "Mưa to",
+    71: "Tuyết rơi nhẹ",
+    73: "Tuyết rơi vừa",
+    75: "Tuyết rơi dày",
+    80: "Mưa rào nhẹ",
+    81: "Mưa rào vừa",
+    82: "Mưa rào mạnh",
+    95: "Dông bão",
+    96: "Dông kèm mưa đá nhẹ",
+    99: "Dông kèm mưa đá mạnh",
+}
+
+
+def ask_free_ai(prompt: str) -> str:
+    clean_prompt = prompt.strip()
+    if not clean_prompt:
+        return "⚠️ [SYNTAX_ERR] NHẬP NỘI DUNG CẦN HỎI AI. VD: /ai giải thích python là gì"
+
+    system_prefix = "Trả lời ngắn gọn, rõ ràng, tự nhiên bằng tiếng Việt: "
+    encoded_q = parse.quote(system_prefix + clean_prompt)
+    endpoints = [
+        f"https://text.pollinations.ai/{encoded_q}",
+    ]
+
+    for url in endpoints:
+        try:
+            req = request.Request(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (BotAnhDucPC)"},
+                method="GET",
+            )
+            with request.urlopen(req, timeout=20) as resp:
+                answer = resp.read().decode("utf-8", errors="ignore").strip()
+                if answer:
+                    if len(answer) > 1800:
+                        answer = answer[:1800] + "..."
+                    return (
+                        f"🤖⚡ [AI_FREE // NO_KEY]\n"
+                        f"╔════════════════════════════════════╗\n"
+                        f"║  ◈ PROMPT  : {clean_prompt[:24]}\n"
+                        f"║  ◈ STATUS  : ONLINE_FREE\n"
+                        f"╚════════════════════════════════════╝\n"
+                        f"{answer}"
+                    )
+        except Exception:
+            continue
+
+    return (
+        f"⚠️🤖 [AI_FREE // BUSY]\n"
+        f"◈ HIỆN TẠI CỔNG AI MIỄN PHÍ ĐANG PHẢN HỒI CHẬM HOẶC QUÁ TẢI. THỬ LẠI SAU ÍT GIÂY NHÉ!"
+    )
+
+
+def get_city_weather(city_query: str) -> str:
+    city = city_query.strip()
+    if not city:
+        return "⚠️ [SYNTAX_ERR] NHẬP TÊN THÀNH PHỐ. VD: /thoitiet hanoi"
+
+    try:
+        geo_url = (
+            "https://geocoding-api.open-meteo.com/v1/search?"
+            f"name={parse.quote(city)}&count=1&language=vi&format=json"
+        )
+        geo_req = request.Request(geo_url, headers={"User-Agent": "BotAnhDucPC"}, method="GET")
+        with request.urlopen(geo_req, timeout=12) as resp:
+            geo_data = json.loads(resp.read().decode("utf-8"))
+
+        results = geo_data.get("results") or []
+        if not results:
+            return f"❌🌤️ [WEATHER_NOT_FOUND] KHÔNG TÌM THẤY THÔNG TIN THÀNH PHỐ: '{city}'."
+
+        place = results[0]
+        lat = place.get("latitude")
+        lon = place.get("longitude")
+        place_name = place.get("name") or city
+        country = place.get("country") or ""
+        admin1 = place.get("admin1") or ""
+
+        weather_url = (
+            "https://api.open-meteo.com/v1/forecast?"
+            f"latitude={lat}&longitude={lon}"
+            "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m"
+            "&timezone=auto"
+        )
+        w_req = request.Request(weather_url, headers={"User-Agent": "BotAnhDucPC"}, method="GET")
+        with request.urlopen(w_req, timeout=12) as resp:
+            w_data = json.loads(resp.read().decode("utf-8"))
+
+        current = w_data.get("current") or {}
+        temp = current.get("temperature_2m", "N/A")
+        feels_like = current.get("apparent_temperature", "N/A")
+        humidity = current.get("relative_humidity_2m", "N/A")
+        wind = current.get("wind_speed_10m", "N/A")
+        code = current.get("weather_code", -1)
+        desc = WEATHER_CODE_MAP.get(code, f"Mã thời tiết {code}")
+        obs_time = current.get("time") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+        location_str = ", ".join([x for x in [place_name, admin1, country] if x])
+        return (
+            f"🌤️⚡ [WEATHER_REPORT // LIVE]\n"
+            f"╔════════════════════════════════════╗\n"
+            f"║  ◈ ĐỊA ĐIỂM : {location_str[:22]}\n"
+            f"║  ◈ NHIỆT ĐỘ : {temp}°C (CẢM GIÁC {feels_like}°C)\n"
+            f"║  ◈ TRẠNG THÁI: {desc[:22]}\n"
+            f"║  ◈ ĐỘ ẨM    : {humidity}% | GIÓ {wind} KM/H\n"
+            f"║  ◈ THỜI GIAN : {obs_time}\n"
+            f"╚════════════════════════════════════╝"
+        )
+    except Exception as e:
+        return f"⚠️🌤️ [WEATHER_ERR] KHÔNG LẤY ĐƯỢC DỮ LIỆU THỜI TIẾT CHO '{city}': {e}"
 
 
 # ==========================================
@@ -398,7 +525,10 @@ class ZaloBotCore:
             "  🔵 /vip ────────────────▶ CHECK VIP\n"
             "  🟣 /laykey ─────────────▶ LẤY KEY (GỬI ADMIN)\n"
             "  🟢 /key <MÃ_KEY> ───────▶ KÍCH HOẠT KEY\n"
-            "  🔵 /id ─────────────────▶ LẤY ZALO ID\n\n"
+            "  🔵 /id ─────────────────▶ LẤY ZALO ID\n"
+            "  🤖 /ai <NỘI DUNG> ──────▶ CHAT AI FREE NO KEY\n"
+            "  🌤️ /thoitiet <TP> ──────▶ XEM THỜI TIẾT & GIỜ\n"
+            "  📩 /admin <NỘI DUNG> ───▶ BÁO CÁO / HỖ TRỢ ADMIN\n\n"
             "🔴 ▸ [ ADMIN_ROOT_COMMANDS ]:\n"
             "  ☠️ /stop ───────────────▶ DỪNG HẾT MÕI LỆNH SMS\n"
             "  🔨 /ban <ID> ──────────▶ KHÓA MÕM USER\n"
@@ -447,9 +577,11 @@ class ZaloBotCore:
             )
 
         # 2. Chặn & chửi thẳng mặt nếu non-admin cố tình dùng lệnh Admin hoặc /stop tổng
-        admin_only_cmds = {"/ban", "/unban", "/admin", "/unadmin", "/off", "/on", "/xemkey"}
+        # Lưu ý: /admin <nội dung hỗ trợ> cho non-admin được xử lý ở phần lệnh hỗ trợ bên dưới
+        admin_only_cmds = {"/ban", "/unban", "/unadmin", "/off", "/on", "/xemkey"}
         is_admin_vip_grant = (cmd == "/vip" and len(args) >= 1)
         is_admin_stop_all = (cmd == "/stop" and len(args) == 0)
+        is_admin_grant_cmd = (cmd == "/admin" and len(args) == 1 and self.is_admin(uid))
 
         if not self.is_admin(uid) and (
             cmd in admin_only_cmds or is_admin_vip_grant or is_admin_stop_all
@@ -545,9 +677,7 @@ class ZaloBotCore:
                     f"👑 [VIP_GRANTED] ĐÃ TRAO QUYỀN VIP CHO USER: {target_id} (CHẠY LỆNH ĐÉO CẦN KEY)."
                 )
 
-            if cmd == "/admin":
-                if len(args) < 1:
-                    return "⚠️ [SYNTAX_ERR] DÙNG ĐÚNG CÚ PHÁP: /admin <ID>"
+            if is_admin_grant_cmd:
                 target_id = args[0].strip()
                 if target_id not in self.data["admin"] and not self.is_root_admin(target_id):
                     self.data["admin"].append(target_id)
@@ -582,9 +712,49 @@ class ZaloBotCore:
                 f"◈ HỆ THỐNG ĐANG Ở TRẠNG THÁI OFF. KHÔNG THỰC THI. CHỜ ADMIN BẬT LẠI (/on)."
             )
 
-        # 5. Nhóm lệnh KHÁCH
+        # 5. Nhóm lệnh KHÁCH (AI cũng dùng được, không cần key, không cần VIP)
         if cmd == "/lenh":
             return self.menu_text()
+
+        if cmd in ("/ai", "/chat"):
+            prompt_text = text[len(parts[0]) :].strip()
+            return ask_free_ai(prompt_text)
+
+        if cmd == "/thoitiet":
+            city_text = text[len(parts[0]) :].strip()
+            return get_city_weather(city_text)
+
+        if cmd == "/admin":
+            report_text = text[len(parts[0]) :].strip()
+            if not report_text:
+                return (
+                    "⚠️ [SYNTAX_ERR] DÙNG ĐÚNG CÚ PHÁP: /admin <NỘI DUNG BÁO CÁO / HỖ TRỢ>\n"
+                    "VD: /admin bot lỗi không gửi được hoặc xin hỗ trợ"
+                )
+            now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            print(f"[USER_SUPPORT] FROM {uid} AT {now_str}: {report_text}", flush=True)
+            if callable(self.notify_admin_cb):
+                support_alert = (
+                    f"📩⚡ [USER_SUPPORT // REPORT_HELP] ⚡📩\n"
+                    f"╔════════════════════════════════════╗\n"
+                    f"║  ◈ FROM ID : {uid}\n"
+                    f"║  ◈ TIME    : {now_str}\n"
+                    f"╚════════════════════════════════════╝\n"
+                    f"◈ NỘI DUNG: {report_text}"
+                )
+                for aid in self.get_all_admin_ids():
+                    try:
+                        self.notify_admin_cb(aid, support_alert)
+                    except Exception:
+                        pass
+            return (
+                f"✅📩 [SUPPORT_SENT // NOTIFIED_ADMIN]\n"
+                f"╔════════════════════════════════════╗\n"
+                f"║  ◈ SENDER ID : {uid}\n"
+                f"║  ◈ STATUS    : SENT_TO_ADMIN\n"
+                f"╚════════════════════════════════════╝\n"
+                f"◈ ĐÃ GỬI BÁO CÁO / YÊU CẦU HỖ TRỢ TỚI ADMIN. VUI LÒNG ĐỢI PHẢN HỒI!"
+            )
 
         if cmd == "/id":
             return (
