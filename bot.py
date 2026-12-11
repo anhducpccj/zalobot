@@ -39,10 +39,10 @@ VIP_SCRIPT_PATH = "vip.py"
 DATA_FILE = "bot_data.json"
 KEY_SECRET = "ANH_DUC_PC_ZALO_DAILY_SECRET_2026"
 
-# Cấu hình GEMINI API (đặt GEMINI_API_KEY hoặc AI_API_KEY trên Render)
+# Cấu hình GEMINI API (tự động dò model nếu không đặt GEMINI_MODEL)
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("AI_API_KEY", "")
 GEMINI_API_URL = os.getenv("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta/models")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL") or os.getenv("AI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL") or os.getenv("AI_MODEL", "")
 AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "15.0"))
 
 # Cấu hình chống spam / bảo vệ tài nguyên hệ thống
