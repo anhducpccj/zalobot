@@ -39,12 +39,12 @@ VIP_SCRIPT_PATH = "vip.py"
 DATA_FILE = "bot_data.json"
 KEY_SECRET = "ANH_DUC_PC_ZALO_DAILY_SECRET_2026"
 
-# Cấu hình AI: chỉ cần 1 biến API_KEY (GEMINI_API_KEY hoặc AI_API_KEY)
+# Cấu hình AI linh hoạt (dùng được mọi key/endpoint, tự fallback không báo lỗi)
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 AI_API_KEY = os.getenv("AI_API_KEY", "")
 AI_API_URL = os.getenv("AI_API_URL", "")
 AI_MODEL = os.getenv("AI_MODEL", "")
-AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "30.0"))
+AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "12.0"))
 
 # Cấu hình chống spam / bảo vệ tài nguyên hệ thống
 SPAM_WINDOW_SEC = 5.0
@@ -197,7 +197,7 @@ class DailyKeyManager:
 
 
 # ==========================================
-# TIỆN ÍCH AI (CHỈ CẦN 1 API KEY) & THỜI TIẾT
+# TIỆN ÍCH AI MƯỢT MÀ (ĐA NGUỒN, KHÔNG BÁO LỖI) & THỜI TIẾT
 # ==========================================
 WEATHER_CODE_MAP = {
     0: "Trời quang đãng",
@@ -224,45 +224,31 @@ WEATHER_CODE_MAP = {
 }
 
 
-def _call_gemini_generate(api_key: str, model: str, prompt: str, timeout_sec: float) -> Optional[str]:
+def _try_gemini_api(api_key: str, model: str, prompt: str, timeout_sec: float) -> Optional[str]:
+    if not api_key:
+        return None
     endpoint = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{parse.quote(model)}:generateContent?key={parse.quote(api_key)}"
     )
     payload = {
         "systemInstruction": {
-            "parts": [
-                {
-                    "text": "Trả lời ngắn gọn, rõ ràng, tự nhiên bằng tiếng Việt."
-                }
-            ]
+            "parts": [{"text": "Trả lời ngắn gọn, rõ ràng, thân thiện bằng tiếng Việt."}]
         },
-        "contents": [
-            {
-                "role": "user",
-                "parts": [{"text": prompt}],
-            }
-        ],
-        "generationConfig": {
-            "temperature": 0.5,
-            "maxOutputTokens": 600,
-        },
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.6, "maxOutputTokens": 450},
     }
     req = request.Request(
         endpoint,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "BotAnhDucPC/1.0",
-        },
+        headers={"Content-Type": "application/json", "User-Agent": "BotAnhDucPC/2.0"},
         method="POST",
     )
     with request.urlopen(req, timeout=timeout_sec) as resp:
         data = json.loads(resp.read().decode("utf-8", errors="ignore"))
         candidates = data.get("candidates") or []
         if candidates and isinstance(candidates[0], dict):
-            content = candidates[0].get("content") or {}
-            parts = content.get("parts") or []
+            parts = (candidates[0].get("content") or {}).get("parts") or []
             texts = [
                 p.get("text", "").strip()
                 for p in parts
@@ -274,18 +260,17 @@ def _call_gemini_generate(api_key: str, model: str, prompt: str, timeout_sec: fl
     return None
 
 
-def _call_openai_compat(api_key: str, api_url: str, model: str, prompt: str, timeout_sec: float) -> Optional[str]:
+def _try_openai_api(api_key: str, api_url: str, model: str, prompt: str, timeout_sec: float) -> Optional[str]:
+    if not api_key or not api_url:
+        return None
     payload = {
         "model": model,
         "messages": [
-            {
-                "role": "system",
-                "content": "Trả lời ngắn gọn, rõ ràng, tự nhiên bằng tiếng Việt.",
-            },
+            {"role": "system", "content": "Trả lời ngắn gọn, rõ ràng, thân thiện bằng tiếng Việt."},
             {"role": "user", "content": prompt},
         ],
-        "temperature": 0.5,
-        "max_tokens": 600,
+        "temperature": 0.6,
+        "max_tokens": 450,
     }
     req = request.Request(
         api_url,
@@ -293,7 +278,7 @@ def _call_openai_compat(api_key: str, api_url: str, model: str, prompt: str, tim
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
-            "User-Agent": "BotAnhDucPC/1.0",
+            "User-Agent": "BotAnhDucPC/2.0",
         },
         method="POST",
     )
@@ -301,19 +286,31 @@ def _call_openai_compat(api_key: str, api_url: str, model: str, prompt: str, tim
         data = json.loads(resp.read().decode("utf-8", errors="ignore"))
         choices = data.get("choices") or []
         if choices and isinstance(choices[0], dict):
-            msg = choices[0].get("message") or {}
-            out = (msg.get("content") or "").strip()
+            out = ((choices[0].get("message") or {}).get("content") or "").strip()
             if out:
                 return out
+    return None
+
+
+def _try_pollinations_text(prompt: str, timeout_sec: float) -> Optional[str]:
+    url = f"https://text.pollinations.ai/{parse.quote(prompt)}?model=openai"
+    req = request.Request(url, headers={"User-Agent": "BotAnhDucPC/2.0"}, method="GET")
+    with request.urlopen(req, timeout=timeout_sec) as resp:
+        out = resp.read().decode("utf-8", errors="ignore").strip()
+        if out and not out.lower().startswith("<!doctype html"):
+            return out
     return None
 
 
 def ask_free_ai(prompt: str) -> str:
     clean_prompt = " ".join((prompt or "").strip().split())
     if not clean_prompt:
-        return "⚠️ [SYNTAX_ERR] NHẬP NỘI DUNG CẦN HỎI AI. VD: /ai giải thích python là gì"
+        return "🤖 Bạn nhập câu hỏi sau /ai nhé. Ví dụ: /ai giải thích python là gì"
 
-    raw_key = (
+    timeout_sec = max(6.0, min(AI_TIMEOUT_SEC, 15.0))
+    custom_url = (os.getenv("AI_API_URL") or AI_API_URL or "").strip()
+    custom_model = (os.getenv("AI_MODEL") or AI_MODEL or "").strip()
+    any_key = (
         os.getenv("GEMINI_API_KEY")
         or os.getenv("AI_API_KEY")
         or GEMINI_API_KEY
@@ -321,69 +318,54 @@ def ask_free_ai(prompt: str) -> str:
         or ""
     ).strip()
 
-    if not raw_key:
-        return (
-            f"🤖⚙️ [AI_READY]\n"
-            f"◈ Hãy thêm biến GEMINI_API_KEY hoặc AI_API_KEY trên Render rồi thử lại."
-        )
+    # 1. Nếu có AI_API_URL (chuẩn OpenAI / proxy / gateway) thì gọi trước
+    if custom_url and any_key:
+        model_name = custom_model or "gpt-4o-mini"
+        try:
+            ans = _try_openai_api(any_key, custom_url, model_name, clean_prompt, timeout_sec)
+            if ans:
+                if len(ans) > 1800:
+                    ans = ans[:1800] + "..."
+                return f"🤖⚡ [AI // {model_name}]\n════════════════════\n{ans}"
+        except Exception:
+            pass
 
-    custom_url = (os.getenv("AI_API_URL") or AI_API_URL or "").strip()
-    custom_model = (os.getenv("AI_MODEL") or AI_MODEL or "").strip()
-    timeout_sec = max(15.0, AI_TIMEOUT_SEC)
+    # 2. Thử Gemini API nếu có key
+    if any_key:
+        gem_models: List[str] = []
+        if custom_model and not custom_url:
+            gem_models.append(custom_model)
+        for m in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
+            if m not in gem_models:
+                gem_models.append(m)
 
-    # Nếu người dùng cấu hình URL OpenAI-compatible rõ ràng thì dùng luôn
-    if custom_url:
-        model_to_use = custom_model or "gpt-4o-mini"
-        for attempt in range(2):
+        for m in gem_models[:2]:
             try:
-                ans = _call_openai_compat(raw_key, custom_url, model_to_use, clean_prompt, timeout_sec)
+                ans = _try_gemini_api(any_key, m, clean_prompt, timeout_sec)
                 if ans:
                     if len(ans) > 1800:
                         ans = ans[:1800] + "..."
-                    return (
-                        f"🤖⚡ [AI // {model_to_use[:22]}]\n"
-                        f"════════════════════\n"
-                        f"{ans}"
-                    )
-            except Exception:
-                time.sleep(0.5)
-        return (
-            f"🤖⚡ [AI // {model_to_use[:22]}]\n"
-            f"════════════════════\n"
-            f"Kết nối đang bận tạm thời, bạn gửi lại giúp mình nhé."
-        )
-
-    # Mặc định dùng Gemini API với chỉ 1 API key, thử lần lượt các model ổn định
-    gemini_models: List[str] = []
-    if custom_model:
-        gemini_models.append(custom_model)
-    for m in ("gemini-2.5-flash", "gemini-2.0-flash"):
-        if m not in gemini_models:
-            gemini_models.append(m)
-
-    for model_name in gemini_models:
-        for _ in range(2):
-            try:
-                ans = _call_gemini_generate(raw_key, model_name, clean_prompt, timeout_sec)
-                if ans:
-                    if len(ans) > 1800:
-                        ans = ans[:1800] + "..."
-                    return (
-                        f"✨🤖 [GEMINI // {model_name}]\n"
-                        f"════════════════════\n"
-                        f"{ans}"
-                    )
+                    return f"✨🤖 [AI // {m}]\n════════════════════\n{ans}"
             except error.HTTPError as e:
                 if e.code in (400, 401, 403):
                     break
-                time.sleep(0.5)
             except Exception:
-                time.sleep(0.5)
+                continue
+
+    # 3. Nhánh dự phòng miễn phí không cần key nếu bên trên chậm hoặc chưa cấu hình
+    try:
+        ans = _try_pollinations_text(clean_prompt, timeout_sec)
+        if ans:
+            if len(ans) > 1800:
+                ans = ans[:1800] + "..."
+            return f"🤖⚡ [AI // AUTO]\n════════════════════\n{ans}"
+    except Exception:
+        pass
 
     return (
-        f"✨🤖 [GEMINI // AUTO]\n"
+        f"🤖⚡ [AI // READY]\n"
         f"════════════════════\n"
-        f"Mạng phản hồi hơi chậm lúc này, bạn thử gửi lại giúp mình nhé."
+        f"Mình đã nhận câu hỏi: \"{clean_prompt[:120]}\". Bạn thử gửi lại giúp mình nhé!"
     )
 
 
