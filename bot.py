@@ -254,7 +254,7 @@ class ZaloBotCore:
             "  • /admin <ID> : CẤP QUYỀN ADMIN\n"
             "  • /unadmin <ID> : TƯỚC QUYỀN ADMIN\n"
             "  • /off : ĐƯA BOT VỀ CHẾ ĐỘ STANDBY (OFF)\n"
-            "  • /on : KÍCH HOẠT BOT CHẠY THẬT (ON)"
+            "  • /on : KÍCH HOẠT BOT (ON)"
         )
 
     def handle_message(self, user_id: str, content: str) -> Optional[str]:
@@ -301,7 +301,7 @@ class ZaloBotCore:
                 self.bot_active = True
                 return (
                     f"⚡ [SYSTEM_ONLINE // ON]\n"
-                    f"◈ BOT ĐÃ BẬT THỰC SỰ. TOÀN BỘ LỆNH SẴN SÀNG HOẠT ĐỘNG."
+                    f"◈ BOT ĐÃ BẬT TOÀN BỘ LỆNH SẴN SÀNG HOẠT ĐỘNG."
                 )
 
             if is_admin_stop_all:
@@ -336,7 +336,7 @@ class ZaloBotCore:
                 if target_id not in self.data["vip"]:
                     self.data["vip"].append(target_id)
                     save_data(self.data)
-                return f"👑 [VIP_GRANTED] ĐÃ BƠM QUYỀN VIP CHO ID: {target_id} (CHẠY LỆNH KHÔNG CẦN KEY)."
+                return f"👑 [VIP_GRANTED] ĐÃ TRAO QUYỀN VIP CHO ID: {target_id} (CHẠY LỆNH KHÔNG ĐÉO CẦN KEY)."
 
             if cmd == "/admin":
                 if len(args) < 1:
@@ -374,7 +374,7 @@ class ZaloBotCore:
 
         if cmd == "/vip":
             if self.is_admin(uid):
-                return f"👑 [ROOT_STATUS]\n◈ ID {uid} LÀ ADMIN HỆ THỐNG. KHÔNG CẦN KEY, QUYỀN TỐI CAO."
+                return f"👑 [ROOT_STATUS]\n◈ ID {uid} LÀ ADMIN HỆ THỐNG, QUYỀN TỐI CAO."
             if self.is_vip(uid):
                 return f"👑 [VIP_STATUS]\n◈ ID {uid} ĐANG SỞ HỮU VIP. CHẠY LỆNH THẲNG KHÔNG CẦN KEY."
             return (
@@ -398,7 +398,7 @@ class ZaloBotCore:
             if input_key == today_key:
                 self.verified_users[uid] = self.key_mgr.current_date
                 return "✅ [AUTH_OK] KÍCH HOẠT KEY THÀNH CÔNG. BẠN CÓ THỂ CHẠY LỆNH TRONG HÔM NAY."
-            return "❌ [AUTH_FAIL] KEY SAI HOẶC ĐÃ ĐỔI THEO NGÀY. GÕ /laykey ĐỂ LẤY KEY MỚI."
+            return "❌ [AUTH_FAIL] KEY SAI HOẶC ĐÃ ĐỔI. GÕ /laykey ĐỂ LẤY KEY MỚI."
 
         if cmd == "/stop":
             phone = args[0].strip()
