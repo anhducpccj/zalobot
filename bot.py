@@ -39,10 +39,10 @@ VIP_SCRIPT_PATH = "vip.py"
 DATA_FILE = "bot_data.json"
 KEY_SECRET = "ANH_DUC_PC_ZALO_DAILY_SECRET_2026"
 
-# Cấu hình AI (khuyên nghị đặt AI_API_KEY trong Environment Variables trên Render)
-AI_API_KEY = os.getenv("AI_API_KEY", "")
-AI_API_URL = os.getenv("AI_API_URL", "https://api.openai.com/v1/chat/completions")
-AI_MODEL = os.getenv("AI_MODEL", "gpt-4o-mini")
+# Cấu hình GEMINI API (đặt GEMINI_API_KEY hoặc AI_API_KEY trên Render)
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("AI_API_KEY", "")
+GEMINI_API_URL = os.getenv("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta/models")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL") or os.getenv("AI_MODEL", "gemini-2.5-flash")
 AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "15.0"))
 
 # Cấu hình chống spam / bảo vệ tài nguyên hệ thống
@@ -196,7 +196,7 @@ class DailyKeyManager:
 
 
 # ==========================================
-# TIỆN ÍCH AI & THỜI TIẾT
+# TIỆN ÍCH GEMINI AI & THỜI TIẾT
 # ==========================================
 WEATHER_CODE_MAP = {
     0: "Trời quang đãng",
@@ -228,68 +228,97 @@ def ask_free_ai(prompt: str) -> str:
     if not clean_prompt:
         return "⚠️ [SYNTAX_ERR] NHẬP NỘI DUNG CẦN HỎI AI. VD: /ai giải thích python là gì"
 
-    api_key = (os.getenv("AI_API_KEY") or AI_API_KEY or "").strip()
-    api_url = (os.getenv("AI_API_URL") or AI_API_URL or "").strip()
-    model = (os.getenv("AI_MODEL") or AI_MODEL or "gpt-4o-mini").strip()
+    api_key = (
+        os.getenv("GEMINI_API_KEY")
+        or os.getenv("AI_API_KEY")
+        or GEMINI_API_KEY
+        or ""
+    ).strip()
+    base_url = (
+        os.getenv("GEMINI_API_URL")
+        or GEMINI_API_URL
+        or "https://generativelanguage.googleapis.com/v1beta/models"
+    ).rstrip("/")
+    model = (
+        os.getenv("GEMINI_MODEL")
+        or os.getenv("AI_MODEL")
+        or GEMINI_MODEL
+        or "gemini-2.5-flash"
+    ).strip()
 
-    if not api_key or not api_url:
+    if not api_key:
         return (
-            f"🤖⚙️ [AI_STANDBY // WAITING_API]\n"
+            f"🤖⚙️ [GEMINI_STANDBY // WAITING_API_KEY]\n"
             f"╔════════════════════════════════════╗\n"
             f"║  ◈ PROMPT  : {clean_prompt[:24]}\n"
             f"║  ◈ STATUS  : API_NOT_CONFIGURED\n"
             f"╚════════════════════════════════════╝\n"
-            f"◈ Chưa có AI_API_KEY hoặc AI_API_URL. Hãy đặt biến môi trường AI_API_KEY trên Render hoặc điền vào bot.py."
+            f"◈ Chưa có GEMINI_API_KEY (hoặc AI_API_KEY). Hãy đặt biến môi trường trên Render hoặc điền vào bot.py."
         )
 
-    try:
-        payload = {
-            "model": model,
-            "messages": [
+    endpoint = f"{base_url}/{parse.quote(model)}:generateContent"
+    payload = {
+        "systemInstruction": {
+            "parts": [
                 {
-                    "role": "system",
-                    "content": "Trả lời ngắn gọn, rõ ràng, tự nhiên bằng tiếng Việt.",
-                },
-                {"role": "user", "content": clean_prompt},
-            ],
+                    "text": "Trả lời ngắn gọn, rõ ràng, chính xác và tự nhiên bằng tiếng Việt."
+                }
+            ]
+        },
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": clean_prompt}],
+            }
+        ],
+        "generationConfig": {
             "temperature": 0.5,
-        }
+        },
+    }
+
+    try:
         req = request.Request(
-            api_url,
+            endpoint,
             data=json.dumps(payload).encode("utf-8"),
             headers={
                 "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
+                "x-goog-api-key": api_key,
                 "User-Agent": "BotAnhDucPC/1.0",
             },
             method="POST",
         )
         with request.urlopen(req, timeout=AI_TIMEOUT_SEC) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            choices = data.get("choices") or []
-            if choices and isinstance(choices[0], dict):
-                msg = choices[0].get("message") or {}
-                answer = (msg.get("content") or "").strip()
+            candidates = data.get("candidates") or []
+            if candidates and isinstance(candidates[0], dict):
+                content = candidates[0].get("content") or {}
+                parts = content.get("parts") or []
+                texts = [
+                    p.get("text", "").strip()
+                    for p in parts
+                    if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text").strip()
+                ]
+                answer = "\n".join(texts).strip()
                 if answer:
                     if len(answer) > 1800:
                         answer = answer[:1800] + "..."
                     return (
-                        f"🤖⚡ [AI_API // CONNECTED]\n"
+                        f"✨🤖 [GEMINI_AI // CONNECTED]\n"
                         f"╔════════════════════════════════════╗\n"
                         f"║  ◈ PROMPT  : {clean_prompt[:24]}\n"
                         f"║  ◈ MODEL   : {model[:24]}\n"
                         f"╚════════════════════════════════════╝\n"
                         f"{answer}"
                     )
-        return "⚠️🤖 [AI_API // EMPTY_RESPONSE] API phản hồi rỗng, thử lại sau."
+        return "⚠️🤖 [GEMINI_AI // EMPTY_RESPONSE] Gemini phản hồi rỗng, thử lại sau."
     except error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="ignore")
         return (
-            f"❌🤖 [AI_API // HTTP_{e.code}]\n"
-            f"◈ Lỗi từ API (mã {e.code}): {err_body[:240]}"
+            f"❌🤖 [GEMINI_AI // HTTP_{e.code}]\n"
+            f"◈ Lỗi từ Gemini API (mã {e.code}): {err_body[:240]}"
         )
     except Exception as e:
-        return f"⚠️🤖 [AI_API // CONN_ERR] Lỗi gọi API: {e}"
+        return f"⚠️🤖 [GEMINI_AI // CONN_ERR] Lỗi gọi Gemini API: {e}"
 
 
 def get_city_weather(city_query: str) -> str:
