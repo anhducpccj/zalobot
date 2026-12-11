@@ -336,7 +336,7 @@ class ZaloBotCore:
                 if target_id not in self.data["vip"]:
                     self.data["vip"].append(target_id)
                     save_data(self.data)
-                return f"👑 [VIP_GRANTED] ĐÃ TRAO QUYỀN VIP CHO ID: {target_id} (CHẠY LỆNH KHÔNG ĐÉO CẦN KEY)."
+                return f"👑 [VIP_GRANTED] ĐÃ TRAO QUYỀN VIP CHO ID: {target_id} (CHẠY LỆNH ĐÉO CẦN KEY)."
 
             if cmd == "/admin":
                 if len(args) < 1:
@@ -362,7 +362,7 @@ class ZaloBotCore:
         if not self.bot_active:
             return (
                 f"💤 [BOT_OFFLINE]\n"
-                f"◈ HỆ THỐNG ĐANG Ở TRẠNG THÁI OFF. KHÔNG THỰC THI TÁC VỤ NỀN. CHỜ ADMIN BẬT LẠI (/on)."
+                f"◈ HỆ THỐNG ĐANG Ở TRẠNG THÁI OFF. KHÔNG THỰC THI. CHỜ ADMIN BẬT LẠI (/on)."
             )
 
         # 5. Nhóm lệnh KHÁCH
@@ -376,7 +376,7 @@ class ZaloBotCore:
             if self.is_admin(uid):
                 return f"👑 [ROOT_STATUS]\n◈ ID {uid} LÀ ADMIN HỆ THỐNG, QUYỀN TỐI CAO."
             if self.is_vip(uid):
-                return f"👑 [VIP_STATUS]\n◈ ID {uid} ĐANG SỞ HỮU VIP. CHẠY LỆNH THẲNG KHÔNG CẦN KEY."
+                return f"👑 [VIP_STATUS]\n◈ ID {uid} ĐANG SỞ HỮU VIP. CHẠY LỆNH ĐÉO CẦN KEY."
             return (
                 f"❌ [NO_VIP]\n"
                 f"◈ ID {uid} CHƯA CÓ VIP. DÙNG /laykey RỒI NHẬP /key <MÃ> HOẶC GỬI /id CHO ADMIN."
@@ -425,7 +425,7 @@ class ZaloBotCore:
             _, msg = self.proc_mgr.start_job(uid, phone, duration)
             return msg
 
-        return f"❓ [UNKNOWN_CMD] LỆNH '{cmd.upper()}' KHÔNG TỒN TẠI. GÕ /lenh HOẶC ?lenh ĐỂ XEM MENU."
+        return f"❓ [UNKNOWN_CMD] LỆNH '{cmd.upper()}' KHÔNG TỒN TẠI. GÕ /lenh HOẶC /lenh ĐỂ XEM MENU."
 
 
 # ==========================================
