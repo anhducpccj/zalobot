@@ -6,7 +6,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from urllib import error, request
 
 # ==========================================
@@ -17,7 +17,10 @@ BOT_CREATOR_URL = "https://zalo.me/s/botcreator/"
 BOT_DOCS_URL = "https://bot.zaloplatforms.com/docs/build-your-bot/"
 
 # Dán Bot Token đầy đủ (hoặc đặt biến môi trường ZALO_BOT_TOKEN)
-ZALO_BOT_TOKEN = os.getenv("ZALO_BOT_TOKEN", "3537354686555609745:RmpPquQJpGLmqshqrxJHWBQnlqBKtvmoeQyEDgzeTnFUpKDwmzIONLjHlkbDzFMg")
+ZALO_BOT_TOKEN = os.getenv(
+    "ZALO_BOT_TOKEN",
+    "3537354686555609745:RmpPquQJpGLmqshqrxJHWBQnlqBKtvmoeQyEDgzeTnFUpKDwmzIONLjHlkbDzFMg",
+)
 ZALO_API_BASE = f"https://bot-api.zaloplatforms.com/bot{ZALO_BOT_TOKEN}"
 
 # Chế độ chạy: "polling" hoặc "webhook"
@@ -70,11 +73,16 @@ class DailyKeyManager:
         self.secret = secret
         self.current_date: str = ""
         self.current_key: str = ""
+        self.key_requests: List[dict] = []
         self.refresh_if_needed(force_log=True)
 
     @staticmethod
     def _today_str() -> str:
         return datetime.datetime.now().strftime("%Y-%m-%d")
+
+    @staticmethod
+    def _now_time_str() -> str:
+        return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     def _generate_key_for_date(self, date_str: str) -> str:
         raw = f"{self.secret}:{date_str}".encode("utf-8")
@@ -93,6 +101,21 @@ class DailyKeyManager:
 
     def get_key(self) -> str:
         return self.refresh_if_needed(force_log=False)
+
+    def record_user_key_request(self, user_id: str) -> dict:
+        today_key = self.get_key()
+        entry = {
+            "user_id": str(user_id),
+            "time": self._now_time_str(),
+            "date": self.current_date,
+            "key": today_key,
+        }
+        self.key_requests.append(entry)
+        print(
+            f"[KEY_REQUEST] USER ID: {entry['user_id']} | TIME: {entry['time']} | KEY: {today_key}",
+            flush=True,
+        )
+        return entry
 
 
 # ==========================================
@@ -189,12 +212,13 @@ class ProcessManager:
 # CORE XỬ LÝ LỆNH BOT HACKER
 # ==========================================
 class ZaloBotCore:
-    def __init__(self):
+    def __init__(self, notify_admin_cb=None):
         self.data = load_data()
         self.key_mgr = DailyKeyManager(KEY_SECRET)
         self.proc_mgr = ProcessManager()
         self.bot_active: bool = True
         self.verified_users: Dict[str, str] = {}
+        self.notify_admin_cb = notify_admin_cb
 
         self._watcher_thread = threading.Thread(target=self._watch_daily_key, daemon=True)
         self._watcher_thread.start()
@@ -203,6 +227,13 @@ class ZaloBotCore:
         while True:
             self.key_mgr.refresh_if_needed(force_log=False)
             time.sleep(15)
+
+    def get_all_admin_ids(self) -> List[str]:
+        all_admins = list(ADMIN_IDS)
+        for aid in self.data.get("admin", []):
+            if aid not in all_admins:
+                all_admins.append(str(aid))
+        return all_admins
 
     def is_admin(self, user_id: str) -> bool:
         uid = str(user_id)
@@ -227,34 +258,41 @@ class ZaloBotCore:
     @staticmethod
     def roast_unauthorized(uid: str, cmd: str) -> str:
         return (
-            f"💀 [ACCESS_DENIED // INTRUSION_DETECTED]\n"
-            f"◈ TARGET ID : {uid}\n"
-            f"◈ COMMAND : {cmd.upper()}\n"
-            f"◈ VERDICT  : MÀY LÀ CÁI THÁ GÌ MÀ ĐÒI ĐỤNG VÀO LỆNH CỦA ADMIN {BOT_NAME}? BỚT NGÁO LẠI, QUAY VỀ ĐÚNG PHẬN QUYỀN CỦA MÀY ĐI!"
+            f"💀 [ACCESS_DENIED // INTRUSION_DETECTED] 💀\n"
+            f"╔══════════════════════════════╗\n"
+            f"║ ◈ TARGET ID : {uid}\n"
+            f"║ ◈ COMMAND : {cmd.upper()}\n"
+            f"╚══════════════════════════════╝\n"
+            f"🔥 MÀY LÀ CÁI THÁ GÌ MÀ ĐÒI ĐỤNG VÀO LỆNH CỦA ADMIN {BOT_NAME}? BỚT NGÁO LẠI, QUAY VỀ ĐÚNG PHẬN QUYỀN CỦA MÀY ĐI!"
         )
 
     @staticmethod
     def menu_text() -> str:
         return (
-            f"☢️ [TERMINAL // {BOT_NAME}] ☢️\n"
-            "══════════════════════════════\n"
-            "▸ [USER_COMMANDS]:\n"
-            "  • /lenh (HOẶC ?lenh) : MỞ BẢNG LỆNH HỆ THỐNG\n"
-            "  • /gui <SỐ> <TIME> (HOẶC /sms <SỐ> <TIME>) : PHÁ SỐ\n"
-            "  • /stop <SỐ> : NGẮT PHÁ SỐ KHI MUỐN DỪNG\n"
-            "  • /vip : CHECK QUYỀN VIP TRÊN HỆ THỐNG\n"
-            "  • /laykey : LẤY KEY TRUY CẬP HÔM NAY\n"
-            "  • /key <MÃ_KEY> : KÍCH HOẠT KEY TRONG NGÀY\n"
-            "  • /id : LẤY ID ZALO GỬI CHO ADMIN\n\n"
-            "▸ [ADMIN_ROOT_COMMANDS]:\n"
-            "  • /stop : DỪNG TOÀN BỘ CÁC HOẠT ĐỘNG ĐANG CHẠY\n"
-            "  • /ban <ID> : ĐÁ BAY MỤC TIÊU KHỎI HỆ THỐNG\n"
-            "  • /unban <ID> : GỠ LỆNH CẤM MỤC TIÊU\n"
-            "  • /vip <ID> : CẤP QUYỀN VIP KHÔNG CẦN KEY\n"
-            "  • /admin <ID> : CẤP QUYỀN ADMIN\n"
-            "  • /unadmin <ID> : TƯỚC QUYỀN ADMIN\n"
-            "  • /off : ĐƯA BOT VỀ CHẾ ĐỘ STANDBY (OFF)\n"
-            "  • /on : KÍCH HOẠT BOT (ON)"
+            f"☢️🔥 [ CYBER_TERMINAL // {BOT_NAME} ] 🔥☢️\n"
+            "╔════════════════════════════════════╗\n"
+            "║  ⚡ ROOT SYSTEM ONLINE // v3.0.7 ⚡  ║\n"
+            "╚════════════════════════════════════╝\n"
+            "🟣 ▸ [ USER_EXPLOIT_COMMANDS ]:\n"
+            "  🟢 /lenh (HOẶC ?lenh) ──▶ MỞ BẢNG LỆNH\n"
+            "  🟡 /gui <SỐ> <TIME> ───▶ PHÁ SỐ NỀN\n"
+            "  🟡 /sms <SỐ> <TIME> ───▶ PHÁ SỐ NỀN\n"
+            "  🔴 /stop <SỐ> ──────────▶ NGẮT PHÁ SỐ\n"
+            "  🔵 /vip ────────────────▶ CHECK VIP\n"
+            "  🟣 /laykey ─────────────▶ XIN KEY (GỬI ADMIN)\n"
+            "  🟢 /key <MÃ_KEY> ───────▶ KÍCH HOẠT KEY\n"
+            "  🔵 /id ─────────────────▶ LẤY ZALO ID\n\n"
+            "🔴 ▸ [ ADMIN_ROOT_COMMANDS ]:\n"
+            "  ☠️ /stop ───────────────▶ KILL ALL JOB\n"
+            "  🔨 /ban <ID> ──────────▶ KHÓA MÕM ID\n"
+            "  🔓 /unban <ID> ────────▶ MỞ KHÓA ID\n"
+            "  👑 /vip <ID> ──────────▶ CẤP QUYỀN VIP\n"
+            "  🛡️ /admin <ID> ────────▶ CẤP ADMIN\n"
+            "  📉 /unadmin <ID> ──────▶ TƯỚC ADMIN\n"
+            "  🔑 /xemkey ────────────▶ XEM KEY & LOG LẤY KEY\n"
+            "  💤 /off ───────────────▶ BẢO TRÌ (OFF)\n"
+            "  ⚡ /on ────────────────▶ KÍCH HOẠT (ON)\n"
+            "╚════════════════════════════════════╝"
         )
 
     def handle_message(self, user_id: str, content: str) -> Optional[str]:
@@ -263,7 +301,10 @@ class ZaloBotCore:
         if not text:
             return None
 
-        # Cho phép gõ cả ?lenh hoặc /lenh (và các lệnh bắt đầu bằng ?)
+        # Không phải lệnh (/ hoặc ?) -> bot im lặng tuyệt đối, không trả lời
+        if not (text.startswith("/") or text.startswith("?")):
+            return None
+
         if text.startswith("?"):
             text = "/" + text[1:]
 
@@ -279,7 +320,7 @@ class ZaloBotCore:
             )
 
         # 2. Chặn & chửi thẳng mặt nếu non-admin cố tình dùng lệnh Admin hoặc /stop tổng
-        admin_only_cmds = {"/ban", "/unban", "/admin", "/unadmin", "/off", "/on"}
+        admin_only_cmds = {"/ban", "/unban", "/admin", "/unadmin", "/off", "/on", "/xemkey"}
         is_admin_vip_grant = (cmd == "/vip" and len(args) >= 1)
         is_admin_stop_all = (cmd == "/stop" and len(args) == 0)
 
@@ -290,11 +331,26 @@ class ZaloBotCore:
 
         # 3. Thực thi nhóm lệnh ADMIN
         if self.is_admin(uid):
+            if cmd == "/xemkey":
+                today_key = self.key_mgr.get_key()
+                recent = self.key_mgr.key_requests[-10:]
+                if not recent:
+                    log_lines = "  • CHƯA CÓ USER NÀO XIN KEY HÔM NAY."
+                else:
+                    log_lines = "\n".join(
+                        f"  • ID: {r['user_id']} | LÚC: {r['time']}" for r in recent
+                    )
+                return (
+                    f"🔑🛡️ [ADMIN_KEY_VAULT // {self.key_mgr.current_date}] 🛡️🔑\n"
+                    f"◈ KEY HÔM NAY : {today_key}\n"
+                    f"◈ DANH SÁCH USER ĐÃ XIN KEY (GẦN NHẤT):\n{log_lines}"
+                )
+
             if cmd == "/off":
                 self.bot_active = False
                 return (
                     f"⏸️ [SYSTEM_STANDBY // OFF]\n"
-                    f"◈ BOT ĐÃ CHUYỂN SANG CHẾ ĐỘ OFFĐG BẢO TRÌ QUAY LẠI SAU."
+                    f"◈ BOT ĐÃ CHUYỂN SANG CHẾ ĐỘ OFF ĐG BẢO TRÌ QUAY LẠI SAU."
                 )
 
             if cmd == "/on":
@@ -379,15 +435,30 @@ class ZaloBotCore:
                 return f"👑 [VIP_STATUS]\n◈ ID {uid} ĐANG SỞ HỮU VIP. CHẠY LỆNH ĐÉO CẦN KEY."
             return (
                 f"❌ [NO_VIP]\n"
-                f"◈ ID {uid} CHƯA CÓ VIP. DÙNG /laykey RỒI NHẬP /key <MÃ> HOẶC GỬI /id CHO ADMIN."
+                f"◈ ID {uid} CHƯA CÓ VIP. DÙNG /laykey ĐỂ XIN KEY TỪ ADMIN HOẶC GỬI /id CHO ADMIN."
             )
 
         if cmd == "/laykey":
-            today_key = self.key_mgr.get_key()
+            entry = self.key_mgr.record_user_key_request(uid)
+            if callable(self.notify_admin_cb):
+                admin_alert = (
+                    f"🚨 [KEY_ALERT // USER_REQUEST]\n"
+                    f"◈ USER ID : {entry['user_id']}\n"
+                    f"◈ TIME    : {entry['time']}\n"
+                    f"◈ KEY DAY : {entry['key']}"
+                )
+                for aid in self.get_all_admin_ids():
+                    try:
+                        self.notify_admin_cb(aid, admin_alert)
+                    except Exception:
+                        pass
+
+            # Không hiện key cho khách — chỉ Admin mới có key và biết ai lấy key
             return (
-                f"🔑 [DAILY_KEY // {self.key_mgr.current_date}]\n"
-                f"◈ KEY HÔM NAY : {today_key}\n"
-                f"◈ KÍCH HOẠT   : /key {today_key}"
+                f"🔒 [KEY_LOCKED // ADMIN_ONLY]\n"
+                f"◈ KEY KHÔNG HIỂN THỊ CHO USER.\n"
+                f"◈ HỆ THỐNG ĐÃ BÁO ID {uid} LÊN ADMIN.\n"
+                f"◈ CHỈ ADMIN MỚI CÓ KEY VÀ BIẾT AI LẤY KEY. LIÊN HỆ ADMIN ĐỂ NHẬN KEY."
             )
 
         if cmd == "/key":
@@ -398,7 +469,7 @@ class ZaloBotCore:
             if input_key == today_key:
                 self.verified_users[uid] = self.key_mgr.current_date
                 return "✅ [AUTH_OK] KÍCH HOẠT KEY THÀNH CÔNG. BẠN CÓ THỂ CHẠY LỆNH TRONG HÔM NAY."
-            return "❌ [AUTH_FAIL] KEY SAI HOẶC ĐÃ ĐỔI. GÕ /laykey ĐỂ LẤY KEY MỚI."
+            return "❌ [AUTH_FAIL] KEY SAI HOẶC ĐÃ ĐỔI."
 
         if cmd == "/stop":
             phone = args[0].strip()
@@ -419,13 +490,13 @@ class ZaloBotCore:
                 return (
                     "🔒 [KEY_REQUIRED]\n"
                     "◈ BẠN CHƯA CÓ VIP VÀ CHƯA NHẬP KEY HỢP LỆ HÔM NAY.\n"
-                    "◈ DÙNG /laykey -> NHẬP /key <MÃ_KEY> HOẶC GỬI /id CHO ADMIN ĐỂ LÊN VIP."
+                    "◈ DÙNG /laykey ĐỂ BÁO ADMIN LẤY KEY -> NHẬP /key <MÃ_KEY> HOẶC LÊN VIP."
                 )
 
             _, msg = self.proc_mgr.start_job(uid, phone, duration)
             return msg
 
-        return f"❓ [UNKNOWN_CMD] LỆNH '{cmd.upper()}' KHÔNG TỒN TẠI. GÕ /lenh HOẶC /lenh ĐỂ XEM MENU."
+        return f"❓ [UNKNOWN_CMD] LỆNH '{cmd.upper()}' KHÔNG TỒN TẠI. GÕ /lenh ĐỂ XEM MENU."
 
 
 # ==========================================
@@ -565,8 +636,8 @@ if __name__ == "__main__":
         print("⚠️ [CONFIG_ERR] CHƯA ĐIỀN ZALO_BOT_TOKEN ĐẦY ĐỦ VÀO CODE.", flush=True)
         sys.exit(1)
 
-    bot_core = ZaloBotCore()
     zalo_client = ZaloHttpClient(ZALO_API_BASE)
+    bot_core = ZaloBotCore(notify_admin_cb=zalo_client.send_message)
 
     if MODE == "webhook":
         run_webhook(bot_core, zalo_client)
