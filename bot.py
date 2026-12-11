@@ -39,12 +39,12 @@ VIP_SCRIPT_PATH = "vip.py"
 DATA_FILE = "bot_data.json"
 KEY_SECRET = "ANH_DUC_PC_ZALO_DAILY_SECRET_2026"
 
-# Cấu hình AI linh hoạt (dùng được mọi key/endpoint, tự fallback không báo lỗi)
+# Cấu hình AI: chạy đua song song, khôn hơn, phản hồi nhanh, không báo lỗi
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 AI_API_KEY = os.getenv("AI_API_KEY", "")
 AI_API_URL = os.getenv("AI_API_URL", "")
 AI_MODEL = os.getenv("AI_MODEL", "")
-AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "12.0"))
+AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "7.0"))
 
 # Cấu hình chống spam / bảo vệ tài nguyên hệ thống
 SPAM_WINDOW_SEC = 5.0
@@ -197,7 +197,7 @@ class DailyKeyManager:
 
 
 # ==========================================
-# TIỆN ÍCH AI MƯỢT MÀ (ĐA NGUỒN, KHÔNG BÁO LỖI) & THỜI TIẾT
+# TIỆN ÍCH AI KHÔN & NHANH (SONG SONG + CACHE) & THỜI TIẾT
 # ==========================================
 WEATHER_CODE_MAP = {
     0: "Trời quang đãng",
@@ -223,6 +223,54 @@ WEATHER_CODE_MAP = {
     99: "Dông kèm mưa đá mạnh",
 }
 
+_SMART_AI_SYSTEM = (
+    "Bạn là trợ lý AI sắc sảo, thông minh và thực tế của BOT ANH ĐỨC PC. "
+    "Trả lời bằng tiếng Việt tự nhiên, chuẩn xác, đi thẳng vào ý chính. "
+    "Nếu là câu hỏi kiến thức, code, sửa lỗi, mẹo vặt hay phân tích: trình bày gọn gàng, "
+    "dễ hiểu, có bước hoặc ví dụ ngắn gọn rõ ràng; không lan man, không trả lời chiếu lệ."
+)
+
+_SMART_AI_CACHE: Dict[str, Tuple[float, str]] = {}
+_SMART_AI_LOCK = threading.Lock()
+
+
+def _smart_cache_get(k: str) -> Optional[str]:
+    try:
+        now = time.time()
+        with _SMART_AI_LOCK:
+            item = _SMART_AI_CACHE.get(k)
+            if not item:
+                return None
+            exp, val = item
+            if now > exp:
+                _SMART_AI_CACHE.pop(k, None)
+                return None
+            return val
+    except Exception:
+        return None
+
+
+def _smart_cache_set(k: str, val: str) -> None:
+    try:
+        with _SMART_AI_LOCK:
+            if len(_SMART_AI_CACHE) >= 300:
+                oldest = next(iter(_SMART_AI_CACHE), None)
+                if oldest is not None:
+                    _SMART_AI_CACHE.pop(oldest, None)
+            _SMART_AI_CACHE[k] = (time.time() + 600.0, val)
+    except Exception:
+        pass
+
+
+def _clean_ai_text(txt: str) -> str:
+    s = (txt or "").strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if "<html" in low or "<!doctype html" in low or "cloudflare" in low:
+        return ""
+    return s
+
 
 def _try_gemini_api(api_key: str, model: str, prompt: str, timeout_sec: float) -> Optional[str]:
     if not api_key:
@@ -232,16 +280,14 @@ def _try_gemini_api(api_key: str, model: str, prompt: str, timeout_sec: float) -
         f"{parse.quote(model)}:generateContent?key={parse.quote(api_key)}"
     )
     payload = {
-        "systemInstruction": {
-            "parts": [{"text": "Trả lời ngắn gọn, rõ ràng, thân thiện bằng tiếng Việt."}]
-        },
+        "systemInstruction": {"parts": [{"text": _SMART_AI_SYSTEM}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.6, "maxOutputTokens": 450},
+        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 700},
     }
     req = request.Request(
         endpoint,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "BotAnhDucPC/2.0"},
+        headers={"Content-Type": "application/json", "User-Agent": "BotAnhDucPC/3.0"},
         method="POST",
     )
     with request.urlopen(req, timeout=timeout_sec) as resp:
@@ -254,7 +300,7 @@ def _try_gemini_api(api_key: str, model: str, prompt: str, timeout_sec: float) -
                 for p in parts
                 if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text").strip()
             ]
-            out = "\n".join(texts).strip()
+            out = _clean_ai_text("\n".join(texts))
             if out:
                 return out
     return None
@@ -266,11 +312,11 @@ def _try_openai_api(api_key: str, api_url: str, model: str, prompt: str, timeout
     payload = {
         "model": model,
         "messages": [
-            {"role": "system", "content": "Trả lời ngắn gọn, rõ ràng, thân thiện bằng tiếng Việt."},
+            {"role": "system", "content": _SMART_AI_SYSTEM},
             {"role": "user", "content": prompt},
         ],
-        "temperature": 0.6,
-        "max_tokens": 450,
+        "temperature": 0.4,
+        "max_tokens": 700,
     }
     req = request.Request(
         api_url,
@@ -278,7 +324,7 @@ def _try_openai_api(api_key: str, api_url: str, model: str, prompt: str, timeout
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
-            "User-Agent": "BotAnhDucPC/2.0",
+            "User-Agent": "BotAnhDucPC/3.0",
         },
         method="POST",
     )
@@ -286,18 +332,19 @@ def _try_openai_api(api_key: str, api_url: str, model: str, prompt: str, timeout
         data = json.loads(resp.read().decode("utf-8", errors="ignore"))
         choices = data.get("choices") or []
         if choices and isinstance(choices[0], dict):
-            out = ((choices[0].get("message") or {}).get("content") or "").strip()
+            out = _clean_ai_text(((choices[0].get("message") or {}).get("content") or ""))
             if out:
                 return out
     return None
 
 
-def _try_pollinations_text(prompt: str, timeout_sec: float) -> Optional[str]:
-    url = f"https://text.pollinations.ai/{parse.quote(prompt)}?model=openai"
-    req = request.Request(url, headers={"User-Agent": "BotAnhDucPC/2.0"}, method="GET")
+def _try_pollinations_text(prompt: str, model: str, timeout_sec: float) -> Optional[str]:
+    q = parse.quote(f"{_SMART_AI_SYSTEM}\n\nCâu hỏi: {prompt}")
+    url = f"https://text.pollinations.ai/{q}?model={parse.quote(model)}"
+    req = request.Request(url, headers={"User-Agent": "BotAnhDucPC/3.0"}, method="GET")
     with request.urlopen(req, timeout=timeout_sec) as resp:
-        out = resp.read().decode("utf-8", errors="ignore").strip()
-        if out and not out.lower().startswith("<!doctype html"):
+        out = _clean_ai_text(resp.read().decode("utf-8", errors="ignore"))
+        if out:
             return out
     return None
 
@@ -305,9 +352,14 @@ def _try_pollinations_text(prompt: str, timeout_sec: float) -> Optional[str]:
 def ask_free_ai(prompt: str) -> str:
     clean_prompt = " ".join((prompt or "").strip().split())
     if not clean_prompt:
-        return "🤖 Bạn nhập câu hỏi sau /ai nhé. Ví dụ: /ai giải thích python là gì"
+        return "🤖 Bạn nhập câu hỏi sau /ai nhé. Ví dụ: /ai giải thích cách hoạt động của API"
 
-    timeout_sec = max(6.0, min(AI_TIMEOUT_SEC, 15.0))
+    cache_key = clean_prompt.lower()
+    cached = _smart_cache_get(cache_key)
+    if cached:
+        return f"⚡🤖 [AI // FAST]\n════════════════════\n{cached}"
+
+    per_req_timeout = max(4.5, min(AI_TIMEOUT_SEC, 7.5))
     custom_url = (os.getenv("AI_API_URL") or AI_API_URL or "").strip()
     custom_model = (os.getenv("AI_MODEL") or AI_MODEL or "").strip()
     any_key = (
@@ -318,49 +370,52 @@ def ask_free_ai(prompt: str) -> str:
         or ""
     ).strip()
 
-    # 1. Nếu có AI_API_URL (chuẩn OpenAI / proxy / gateway) thì gọi trước
+    runners = []
     if custom_url and any_key:
-        model_name = custom_model or "gpt-4o-mini"
+        m_name = custom_model or "gpt-4o-mini"
+        runners.append((m_name, lambda: _try_openai_api(any_key, custom_url, m_name, clean_prompt, per_req_timeout)))
+
+    if any_key and not custom_url:
+        for m in ([custom_model] if custom_model else []) + ["gemini-2.5-flash", "gemini-2.0-flash"]:
+            if m:
+                runners.append((m, lambda gm=m: _try_gemini_api(any_key, gm, clean_prompt, per_req_timeout)))
+
+    # Chạy đua thêm nhánh nhanh để luôn có phản hồi sớm và chất lượng
+    runners.append(("smart-fast", lambda: _try_pollinations_text(clean_prompt, "openai-fast", per_req_timeout)))
+    runners.append(("smart-pro", lambda: _try_pollinations_text(clean_prompt, "openai", per_req_timeout)))
+
+    winner: List[Tuple[str, str]] = []
+    done = threading.Event()
+    pending = [len(runners)]
+    lock = threading.Lock()
+
+    def _worker(tag: str, fn):
         try:
-            ans = _try_openai_api(any_key, custom_url, model_name, clean_prompt, timeout_sec)
-            if ans:
-                if len(ans) > 1800:
-                    ans = ans[:1800] + "..."
-                return f"🤖⚡ [AI // {model_name}]\n════════════════════\n{ans}"
+            res = fn()
+            if res and len(res.strip()) >= 2:
+                with lock:
+                    if not winner:
+                        winner.append((tag, res.strip()))
+                        done.set()
         except Exception:
             pass
+        finally:
+            with lock:
+                pending[0] -= 1
+                if pending[0] <= 0 and not done.is_set():
+                    done.set()
 
-    # 2. Thử Gemini API nếu có key
-    if any_key:
-        gem_models: List[str] = []
-        if custom_model and not custom_url:
-            gem_models.append(custom_model)
-        for m in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
-            if m not in gem_models:
-                gem_models.append(m)
+    for tag, fn in runners:
+        threading.Thread(target=_worker, args=(tag, fn), daemon=True).start()
 
-        for m in gem_models[:2]:
-            try:
-                ans = _try_gemini_api(any_key, m, clean_prompt, timeout_sec)
-                if ans:
-                    if len(ans) > 1800:
-                        ans = ans[:1800] + "..."
-                    return f"✨🤖 [AI // {m}]\n════════════════════\n{ans}"
-            except error.HTTPError as e:
-                if e.code in (400, 401, 403):
-                    break
-            except Exception:
-                continue
+    done.wait(timeout=per_req_timeout + 0.5)
 
-    # 3. Nhánh dự phòng miễn phí không cần key nếu bên trên chậm hoặc chưa cấu hình
-    try:
-        ans = _try_pollinations_text(clean_prompt, timeout_sec)
-        if ans:
-            if len(ans) > 1800:
-                ans = ans[:1800] + "..."
-            return f"🤖⚡ [AI // AUTO]\n════════════════════\n{ans}"
-    except Exception:
-        pass
+    if winner:
+        tag, ans = winner[0]
+        if len(ans) > 1800:
+            ans = ans[:1800].rstrip() + "..."
+        _smart_cache_set(cache_key, ans)
+        return f"🤖⚡ [AI // {tag}]\n════════════════════\n{ans}"
 
     return (
         f"🤖⚡ [AI // READY]\n"
