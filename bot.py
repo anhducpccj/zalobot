@@ -40,7 +40,7 @@ DATA_FILE = "bot_data.json"
 KEY_SECRET = "ANH_DUC_PC_ZALO_DAILY_SECRET_2026"
 
 # Cấu hình gắn API AI riêng sau này (hỗ trợ chuẩn OpenAI Chat Completions)
-AI_API_KEY = os.getenv("AI_API_KEY", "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)
+AI_API_KEY = os.getenv("AI_API_KEY", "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")
 AI_API_URL = os.getenv("AI_API_URL", "https://api.openai.com/v1/chat/completions")
 AI_MODEL = os.getenv("AI_MODEL", "gpt-4o-mini")
 AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "6.0"))
