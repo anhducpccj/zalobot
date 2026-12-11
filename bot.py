@@ -2,6 +2,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -39,12 +40,12 @@ VIP_SCRIPT_PATH = "vip.py"
 DATA_FILE = "bot_data.json"
 KEY_SECRET = "ANH_DUC_PC_ZALO_DAILY_SECRET_2026"
 
-# Cấu hình AI: chạy đua song song, khôn hơn, phản hồi nhanh, không báo lỗi
+# Cấu hình AI: chạy đua song song, timeout hợp lý, không rớt về [AI // READY] oan
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 AI_API_KEY = os.getenv("AI_API_KEY", "")
 AI_API_URL = os.getenv("AI_API_URL", "")
 AI_MODEL = os.getenv("AI_MODEL", "")
-AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "7.0"))
+AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "16.0"))
 
 # Cấu hình chống spam / bảo vệ tài nguyên hệ thống
 SPAM_WINDOW_SEC = 5.0
@@ -272,6 +273,28 @@ def _clean_ai_text(txt: str) -> str:
     return s
 
 
+def _extract_weather_city_if_any(prompt: str) -> Optional[str]:
+    low = prompt.lower()
+    weather_keywords = ("thời tiết", "nhiệt độ", "bao nhiêu độ", "mưa", "nắng", "nóng", "lạnh", "gió")
+    if not any(kw in low for kw in weather_keywords):
+        return None
+
+    m = re.search(
+        r"(?:ở|tại|thành phố|tp\.?|tỉnh)?\s*([a-zA-Zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ\s]{2,30}?)(?:\s+(?:hôm nay|ngày mai|hiện tại|bây giờ|bao nhiêu độ|thế nào|sao))?$",
+        low,
+    )
+    if m:
+        cand = m.group(1).strip()
+        for prefix in ("nhiệt độ", "thời tiết", "hôm nay", "ở", "tại"):
+            if cand.startswith(prefix + " "):
+                cand = cand[len(prefix) + 1 :].strip()
+        if cand and cand not in weather_keywords:
+            return cand
+    if "hà nội" in low or "ha noi" in low or "hanoi" in low:
+        return "hanoi"
+    return None
+
+
 def _try_gemini_api(api_key: str, model: str, prompt: str, timeout_sec: float) -> Optional[str]:
     if not api_key:
         return None
@@ -287,7 +310,7 @@ def _try_gemini_api(api_key: str, model: str, prompt: str, timeout_sec: float) -
     req = request.Request(
         endpoint,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "BotAnhDucPC/3.0"},
+        headers={"Content-Type": "application/json", "User-Agent": "BotAnhDucPC/3.1"},
         method="POST",
     )
     with request.urlopen(req, timeout=timeout_sec) as resp:
@@ -324,7 +347,7 @@ def _try_openai_api(api_key: str, api_url: str, model: str, prompt: str, timeout
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
-            "User-Agent": "BotAnhDucPC/3.0",
+            "User-Agent": "BotAnhDucPC/3.1",
         },
         method="POST",
     )
@@ -341,7 +364,7 @@ def _try_openai_api(api_key: str, api_url: str, model: str, prompt: str, timeout
 def _try_pollinations_text(prompt: str, model: str, timeout_sec: float) -> Optional[str]:
     q = parse.quote(f"{_SMART_AI_SYSTEM}\n\nCâu hỏi: {prompt}")
     url = f"https://text.pollinations.ai/{q}?model={parse.quote(model)}"
-    req = request.Request(url, headers={"User-Agent": "BotAnhDucPC/3.0"}, method="GET")
+    req = request.Request(url, headers={"User-Agent": "BotAnhDucPC/3.1"}, method="GET")
     with request.urlopen(req, timeout=timeout_sec) as resp:
         out = _clean_ai_text(resp.read().decode("utf-8", errors="ignore"))
         if out:
@@ -354,12 +377,18 @@ def ask_free_ai(prompt: str) -> str:
     if not clean_prompt:
         return "🤖 Bạn nhập câu hỏi sau /ai nhé. Ví dụ: /ai giải thích cách hoạt động của API"
 
+    weather_city = _extract_weather_city_if_any(clean_prompt)
+    if weather_city:
+        w_res = get_city_weather(weather_city)
+        if not w_res.startswith("⚠️🌤️") and not w_res.startswith("❌🌤️"):
+            return w_res
+
     cache_key = clean_prompt.lower()
     cached = _smart_cache_get(cache_key)
     if cached:
         return f"⚡🤖 [AI // FAST]\n════════════════════\n{cached}"
 
-    per_req_timeout = max(4.5, min(AI_TIMEOUT_SEC, 7.5))
+    per_req_timeout = max(10.0, min(AI_TIMEOUT_SEC, 20.0))
     custom_url = (os.getenv("AI_API_URL") or AI_API_URL or "").strip()
     custom_model = (os.getenv("AI_MODEL") or AI_MODEL or "").strip()
     any_key = (
@@ -380,8 +409,6 @@ def ask_free_ai(prompt: str) -> str:
             if m:
                 runners.append((m, lambda gm=m: _try_gemini_api(any_key, gm, clean_prompt, per_req_timeout)))
 
-    # Chạy đua thêm nhánh nhanh để luôn có phản hồi sớm và chất lượng
-    runners.append(("smart-fast", lambda: _try_pollinations_text(clean_prompt, "openai-fast", per_req_timeout)))
     runners.append(("smart-pro", lambda: _try_pollinations_text(clean_prompt, "openai", per_req_timeout)))
 
     winner: List[Tuple[str, str]] = []
@@ -408,7 +435,7 @@ def ask_free_ai(prompt: str) -> str:
     for tag, fn in runners:
         threading.Thread(target=_worker, args=(tag, fn), daemon=True).start()
 
-    done.wait(timeout=per_req_timeout + 0.5)
+    done.wait(timeout=per_req_timeout + 1.0)
 
     if winner:
         tag, ans = winner[0]
@@ -417,10 +444,21 @@ def ask_free_ai(prompt: str) -> str:
         _smart_cache_set(cache_key, ans)
         return f"🤖⚡ [AI // {tag}]\n════════════════════\n{ans}"
 
+    # Thử thêm một lượt dự phòng ngắn trước khi trả lời thân thiện
+    try:
+        fallback_ans = _try_pollinations_text(clean_prompt, "openai-fast", 10.0)
+        if fallback_ans:
+            if len(fallback_ans) > 1800:
+                fallback_ans = fallback_ans[:1800].rstrip() + "..."
+            _smart_cache_set(cache_key, fallback_ans)
+            return f"🤖⚡ [AI // BACKUP]\n════════════════════\n{fallback_ans}"
+    except Exception:
+        pass
+
     return (
         f"🤖⚡ [AI // READY]\n"
         f"════════════════════\n"
-        f"Mình đã nhận câu hỏi: \"{clean_prompt[:120]}\". Bạn thử gửi lại giúp mình nhé!"
+        f"Mình đã nhận câu hỏi: \"{clean_prompt[:120]}\". Bạn gửi lại một lần nữa để mình trả lời ngay nhé!"
     )
 
 
@@ -949,225 +987,4 @@ class ZaloBotCore:
             )
 
         if cmd == "/laykey":
-            entry = self.key_mgr.record_user_key_request(uid)
-            if callable(self.notify_admin_cb):
-                admin_alert = (
-                    f"🚨⚡ [KEY_ALERT // USER_REQUEST] ⚡🚨\n"
-                    f"╔════════════════════════════════════╗\n"
-                    f"║  ◈ USER ID : {entry['user_id']}\n"
-                    f"║  ◈ TIME    : {entry['time']}\n"
-                    f"║  ◈ KEY DAY : {entry['key']}\n"
-                    f"╚════════════════════════════════════╝"
-                )
-                for aid in self.get_all_admin_ids():
-                    try:
-                        self.notify_admin_cb(aid, admin_alert)
-                    except Exception:
-                        pass
-
-            return (
-                f"🔒🛡️ [KEY_LOCKED // ADMIN_ONLY]\n"
-                f"╔════════════════════════════════════╗\n"
-                f"║  ◈ REQUESTER : {uid}\n"
-                f"║  ◈ KEY VIEW  : HIDDEN_TO_USER\n"
-                f"╚════════════════════════════════════╝\n"
-                f"◈ KEY KHÔNG HIỂN THỊ CHO USER.\n"
-                f"◈ HỆ THỐNG ĐÃ BÁO ID {uid} LÊN ADMIN.\n"
-                f"◈ CHỈ ADMIN MỚI CÓ KEY VÀ BIẾT AI LẤY KEY. LIÊN HỆ ADMIN ĐỂ NHẬN KEY."
-            )
-
-        if cmd == "/key":
-            if len(args) < 1:
-                return "⚠️ [SYNTAX_ERR] DÙNG ĐÚNG CÚ PHÁP: /key <MÃ_KEY>"
-            input_key = args[0].strip()
-            today_key = self.key_mgr.get_key()
-            if input_key == today_key:
-                self.verified_users[uid] = self.key_mgr.current_date
-                return (
-                    f"✅🟢 [AUTH_OK // SESSION_UNLOCKED]\n"
-                    f"✅ [AUTH_OK] KÍCH HOẠT KEY THÀNH CÔNG. BẠN CÓ THỂ CHẠY LỆNH TRONG HÔM NAY."
-                )
-            return (
-                f"❌🔴 [AUTH_FAIL // INVALID_KEY]\n"
-                f"❌ [AUTH_FAIL] KEY SAI HOẶC ĐÃ ĐỔI."
-            )
-
-        if cmd == "/stop":
-            if len(args) < 1:
-                return "⚠️ [SYNTAX_ERR] DÙNG ĐÚNG CÚ PHÁP: /stop <SỐ>"
-            phone = args[0].strip()
-            _, msg = self.proc_mgr.stop_user_phone(uid, phone)
-            return msg
-
-        if cmd in ("/gui", "/sms"):
-            if len(args) < 2:
-                return f"⚠️ [SYNTAX_ERR] NHẬP ĐÚNG CÚ PHÁP: {cmd} <SỐ> <TIME> (VD: {cmd} 0123456789 10)"
-
-            phone = args[0].strip()
-            duration = args[1].strip()
-
-            if not phone or not duration:
-                return f"⚠️ [SYNTAX_ERR] THIẾU SỐ HOẶC TIME. CÚ PHÁP: {cmd} <SỐ> <TIME>"
-
-            if not self.can_run_without_key(uid):
-                return (
-                    "🔒⚠️ [KEY_REQUIRED // ACCESS_GATED]\n"
-                    "╔════════════════════════════════════╗\n"
-                    "║  ◈ TARGET  : " + mask_phone(phone) + "\n"
-                    "║  ◈ TIME    : " + duration + "\n"
-                    "║  ◈ AUTH    : UNAUTHORIZED\n"
-                    "╚════════════════════════════════════╝\n"
-                    "◈ BẠN CHƯA CÓ VIP VÀ CHƯA NHẬP KEY HỢP LỆ HÔM NAY.\n"
-                    "◈ DÙNG /laykey ĐỂ BÁO ADMIN LẤY KEY -> NHẬP /key <MÃ_KEY> HOẶC LÊN VIP."
-                )
-
-            _, msg = self.proc_mgr.start_job(uid, phone, duration, is_admin=self.is_admin(uid))
-            return msg
-
-        return f"❓ [UNKNOWN_CMD] LỆNH '{cmd.upper()}' KHÔNG TỒN TẠI. GÕ /lenh ĐỂ XEM MENU."
-
-
-# ==========================================
-# KẾT NỐI ZALO BOT HTTP API
-# ==========================================
-class ZaloHttpClient:
-    def __init__(self, api_base: str):
-        self.api_base = api_base.rstrip("/")
-
-    def _post(self, method: str, payload: dict, timeout: int = 35) -> Optional[dict]:
-        url = f"{self.api_base}/{method}"
-        body = json.dumps(payload).encode("utf-8")
-        req = request.Request(
-            url,
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read().decode("utf-8")
-                return json.loads(raw)
-        except error.HTTPError as e:
-            print(f"[ZALO_HTTP_{e.code}] {method}: {e.read().decode('utf-8', errors='ignore')}", flush=True)
-        except Exception as e:
-            print(f"[ZALO_API_ERR] {method}: {e}", flush=True)
-        return None
-
-    def send_message(self, chat_id: str, text: str) -> None:
-        for i in range(0, len(text), 2000):
-            chunk = text[i : i + 2000]
-            self._post("sendMessage", {"chat_id": str(chat_id), "text": chunk}, timeout=15)
-
-    def get_updates(self, timeout: int = 30) -> Optional[dict]:
-        return self._post("getUpdates", {"timeout": str(timeout)}, timeout=timeout + 10)
-
-
-def extract_sender_and_chat(update_obj: dict) -> Tuple[Optional[str], Optional[str], Optional[str]]:
-    if not isinstance(update_obj, dict):
-        return None, None, None
-
-    msg = update_obj.get("message") or update_obj.get("data") or update_obj
-    if not isinstance(msg, dict):
-        return None, None, None
-
-    text = msg.get("text") or msg.get("message") or msg.get("content")
-    if not isinstance(text, str):
-        return None, None, None
-
-    sender = msg.get("from") or msg.get("sender") or {}
-    chat = msg.get("chat") or {}
-
-    sender_id = (
-        sender.get("id")
-        if isinstance(sender, dict)
-        else (msg.get("sender_id") or msg.get("from_id") or msg.get("user_id"))
-    )
-    chat_id = (
-        chat.get("id")
-        if isinstance(chat, dict)
-        else (msg.get("chat_id") or msg.get("thread_id") or sender_id)
-    )
-
-    if sender_id is None:
-        return None, None, None
-    return str(sender_id), str(chat_id or sender_id), text
-
-
-def run_polling(core: ZaloBotCore, client: ZaloHttpClient) -> None:
-    print(f"[BOOT_OK] {BOT_NAME} ĐANG CHẠY CHẾ ĐỘ POLLING (getUpdates)...", flush=True)
-    while True:
-        res = client.get_updates(timeout=30)
-        if not res:
-            time.sleep(2)
-            continue
-
-        result_data = res.get("result")
-        updates = []
-        if isinstance(result_data, list):
-            updates = result_data
-        elif isinstance(result_data, dict):
-            updates = result_data.get("updates") or result_data.get("messages") or [result_data]
-
-        for item in updates:
-            sender_id, chat_id, text = extract_sender_and_chat(item)
-            if sender_id and chat_id and text:
-                reply = core.handle_message(sender_id, text)
-                if reply:
-                    client.send_message(chat_id, reply)
-
-
-def run_webhook(core: ZaloBotCore, client: ZaloHttpClient) -> None:
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    class WebhookHandler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            if WEBHOOK_SECRET_TOKEN:
-                header_secret = self.headers.get("X-Bot-Api-Secret-Token", "")
-                if header_secret != WEBHOOK_SECRET_TOKEN:
-                    self.send_response(403)
-                    self.end_headers()
-                    return
-
-            length = int(self.headers.get("Content-Length", "0"))
-            raw_body = self.rfile.read(length) if length > 0 else b"{}"
-            try:
-                payload = json.loads(raw_body.decode("utf-8"))
-            except Exception:
-                self.send_response(400)
-                self.end_headers()
-                return
-
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(b'{"ok":true}')
-
-            def _process_async(data_obj: dict):
-                sender_id, chat_id, text = extract_sender_and_chat(data_obj)
-                if sender_id and chat_id and text:
-                    reply = core.handle_message(sender_id, text)
-                    if reply:
-                        client.send_message(chat_id, reply)
-
-            threading.Thread(target=_process_async, args=(payload,), daemon=True).start()
-
-        def log_message(self, format, *args):
-            return
-
-    server = ThreadingHTTPServer((WEBHOOK_HOST, WEBHOOK_PORT), WebhookHandler)
-    print(f"[BOOT_OK] {BOT_NAME} ĐANG CHẠY CHẾ ĐỘ WEBHOOK TẠI {WEBHOOK_HOST}:{WEBHOOK_PORT}...", flush=True)
-    server.serve_forever()
-
-
-if __name__ == "__main__":
-    if not ZALO_BOT_TOKEN or "PASTE_YOUR_FULL_BOT_TOKEN_HERE" in ZALO_BOT_TOKEN:
-        print("⚠️ [CONFIG_ERR] CHƯA ĐIỀN ZALO_BOT_TOKEN ĐẦY ĐỦ VÀO CODE.", flush=True)
-        sys.exit(1)
-
-    zalo_client = ZaloHttpClient(ZALO_API_BASE)
-    bot_core = ZaloBotCore(notify_admin_cb=zalo_client.send_message)
-
-    if MODE == "webhook":
-        run_webhook(bot_core, zalo_client)
-    else:
-        run_polling(bot_core, zalo_client)
+            entry = self.key
