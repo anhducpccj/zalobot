@@ -216,45 +216,230 @@ WEATHER_CODE_MAP = {
     99: "Dông kèm mưa đá mạnh",
 }
 
+_AI_CACHE: Dict[str, Tuple[float, str]] = {}
+_AI_CACHE_TTL_SEC = 300.0
+_AI_CACHE_MAX = 250
+_AI_LOCK = threading.Lock()
+
+_AI_SYSTEM_PROMPT = (
+    "Bạn là trợ lý AI thông minh, chính xác và thân thiện của BOT ANH ĐỨC PC. "
+    "Luôn trả lời bằng tiếng Việt tự nhiên, rõ ràng, có logic và đi thẳng vào trọng tâm. "
+    "Với câu hỏi kiến thức, lập trình, toán học hoặc giải thích: trình bày ngắn gọn, dễ hiểu, "
+    "ưu tiên ý chính và ví dụ sát thực tế; không lan man, không bịa đặt thông tin."
+)
+
+
+def _ai_cache_get(key: str) -> Optional[str]:
+    try:
+        now = time.time()
+        with _AI_LOCK:
+            item = _AI_CACHE.get(key)
+            if not item:
+                return None
+            exp_at, val = item
+            if now > exp_at:
+                _AI_CACHE.pop(key, None)
+                return None
+            return val
+    except Exception:
+        return None
+
+
+def _ai_cache_set(key: str, val: str) -> None:
+    try:
+        with _AI_LOCK:
+            if len(_AI_CACHE) >= _AI_CACHE_MAX:
+                first_k = next(iter(_AI_CACHE), None)
+                if first_k is not None:
+                    _AI_CACHE.pop(first_k, None)
+            _AI_CACHE[key] = (time.time() + _AI_CACHE_TTL_SEC, val)
+    except Exception:
+        pass
+
+
+def _is_valid_ai_reply(text: str) -> bool:
+    s = (text or "").strip()
+    if len(s) < 2:
+        return False
+    low = s.lower()
+    bad_markers = (
+        "<html",
+        "<!doctype html",
+        "cloudflare",
+        "rate limit exceeded",
+        "too many requests",
+        "invalid api key",
+        "unauthorized",
+    )
+    return not any(m in low for m in bad_markers)
+
+
+def _extract_text_from_raw(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if s.startswith("{") or s.startswith("["):
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                # OpenAI-compatible chat completion response
+                choices = obj.get("choices")
+                if isinstance(choices, list) and choices:
+                    msg = choices[0].get("message") if isinstance(choices[0], dict) else {}
+                    if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                        return msg["content"].strip()
+                for k in ("response", "text", "content", "answer", "output", "message"):
+                    v = obj.get(k)
+                    if isinstance(v, str) and v.strip():
+                        return v.strip()
+        except Exception:
+            pass
+    return s
+
+
+def _call_get_ai(url: str, timeout: float = 6.5) -> str:
+    try:
+        req = request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (BotAnhDucPC)",
+                "Accept": "text/plain, application/json, */*",
+            },
+            method="GET",
+        )
+        with request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+            out = _extract_text_from_raw(raw)
+            return out if _is_valid_ai_reply(out) else ""
+    except Exception:
+        return ""
+
+
+def _call_post_openai_compat(url: str, model: str, user_prompt: str, timeout: float = 7.0) -> str:
+    try:
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": _AI_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": 0.5,
+        }
+        body = json.dumps(payload).encode("utf-8")
+        req = request.Request(
+            url,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "Mozilla/5.0 (BotAnhDucPC)",
+            },
+            method="POST",
+        )
+        with request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+            out = _extract_text_from_raw(raw)
+            return out if _is_valid_ai_reply(out) else ""
+    except Exception:
+        return ""
+
 
 def ask_free_ai(prompt: str) -> str:
-    clean_prompt = prompt.strip()
-    if not clean_prompt:
-        return "⚠️ [SYNTAX_ERR] NHẬP NỘI DUNG CẦN HỎI AI. VD: /ai giải thích python là gì"
+    try:
+        clean_prompt = " ".join((prompt or "").strip().split())
+        if not clean_prompt:
+            return "⚠️ [SYNTAX_ERR] NHẬP NỘI DUNG CẦN HỎI AI. VD: /ai giải thích python là gì"
 
-    system_prefix = "Trả lời ngắn gọn, rõ ràng, tự nhiên bằng tiếng Việt: "
-    encoded_q = parse.quote(system_prefix + clean_prompt)
-    endpoints = [
-        f"https://text.pollinations.ai/{encoded_q}",
-    ]
-
-    for url in endpoints:
-        try:
-            req = request.Request(
-                url,
-                headers={"User-Agent": "Mozilla/5.0 (BotAnhDucPC)"},
-                method="GET",
+        cache_key = clean_prompt.lower()
+        cached = _ai_cache_get(cache_key)
+        if cached:
+            return (
+                f"⚡🤖 [AI_SMART // INSTANT_CACHE]\n"
+                f"╔════════════════════════════════════╗\n"
+                f"║  ◈ PROMPT  : {clean_prompt[:24]}\n"
+                f"║  ◈ SPEED   : INSTANT_0.01S\n"
+                f"╚════════════════════════════════════╝\n"
+                f"{cached}"
             )
-            with request.urlopen(req, timeout=20) as resp:
-                answer = resp.read().decode("utf-8", errors="ignore").strip()
-                if answer:
-                    if len(answer) > 1800:
-                        answer = answer[:1800] + "..."
-                    return (
-                        f"🤖⚡ [AI_FREE // NO_KEY]\n"
-                        f"╔════════════════════════════════════╗\n"
-                        f"║  ◈ PROMPT  : {clean_prompt[:24]}\n"
-                        f"║  ◈ STATUS  : ONLINE_FREE\n"
-                        f"╚════════════════════════════════════╝\n"
-                        f"{answer}"
-                    )
-        except Exception:
-            continue
 
-    return (
-        f"⚠️🤖 [AI_FREE // BUSY]\n"
-        f"◈ HIỆN TẠI CỔNG AI MIỄN PHÍ ĐANG PHẢN HỒI CHẬM HOẶC QUÁ TẢI. THỬ LẠI SAU ÍT GIÂY NHÉ!"
-    )
+        encoded_sys = parse.quote(_AI_SYSTEM_PROMPT)
+        encoded_user = parse.quote(clean_prompt)
+
+        tasks = [
+            lambda: _call_get_ai(
+                f"https://text.pollinations.ai/{encoded_user}?system={encoded_sys}&model=openai",
+                timeout=6.5,
+            ),
+            lambda: _call_get_ai(
+                f"https://text.pollinations.ai/{encoded_user}?system={encoded_sys}&model=openai-fast",
+                timeout=6.0,
+            ),
+            lambda: _call_post_openai_compat(
+                "https://text.pollinations.ai/openai",
+                "openai",
+                clean_prompt,
+                timeout=7.0,
+            ),
+            lambda: _call_get_ai(
+                f"https://text.pollinations.ai/{parse.quote(_AI_SYSTEM_PROMPT + ' Câu hỏi: ' + clean_prompt)}",
+                timeout=6.5,
+            ),
+        ]
+
+        winner: List[str] = []
+        done = threading.Event()
+        remaining = [len(tasks)]
+        rem_lock = threading.Lock()
+
+        def _run_task(fn):
+            try:
+                ans = fn()
+                if ans and not done.is_set():
+                    with rem_lock:
+                        if not winner:
+                            winner.append(ans.strip())
+                            done.set()
+            except Exception:
+                pass
+            finally:
+                with rem_lock:
+                    remaining[0] -= 1
+                    if remaining[0] <= 0 and not done.is_set():
+                        done.set()
+
+        for task_fn in tasks:
+            threading.Thread(target=_run_task, args=(task_fn,), daemon=True).start()
+
+        done.wait(timeout=7.5)
+
+        if winner:
+            answer = winner[0]
+            if len(answer) > 1600:
+                answer = answer[:1600].rstrip() + "..."
+            _ai_cache_set(cache_key, answer)
+            return (
+                f"🤖⚡ [AI_SMART // TURBO_FREE]\n"
+                f"╔════════════════════════════════════╗\n"
+                f"║  ◈ PROMPT  : {clean_prompt[:24]}\n"
+                f"║  ◈ STATUS  : ONLINE_NO_KEY\n"
+                f"╚════════════════════════════════════╝\n"
+                f"{answer}"
+            )
+
+        # Fallback dự phòng cục bộ nếu toàn bộ API ngoài đang nghẽn -> tuyệt đối không lỗi
+        return (
+            f"🤖🛡️ [AI_SMART // FALLBACK_READY]\n"
+            f"╔════════════════════════════════════╗\n"
+            f"║  ◈ PROMPT  : {clean_prompt[:24]}\n"
+            f"║  ◈ STATUS  : RETRY_SAFE_MODE\n"
+            f"╚════════════════════════════════════╝\n"
+            f"◈ Máy chủ AI miễn phí đang hơi nghẽn nhẹ nên chưa kịp trả lời ngay. "
+            f"Bạn gửi lại câu hỏi ngắn hơn hoặc thử lại sau vài giây nhé!"
+        )
+    except Exception:
+        return (
+            f"🤖🛡️ [AI_SMART // SAFE_GUARD]\n"
+            f"◈ Đã chặn lỗi an toàn. Bạn thử gửi lại câu hỏi giúp mình nhé!"
+        )
 
 
 def get_city_weather(city_query: str) -> str:
