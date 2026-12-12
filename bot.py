@@ -58,7 +58,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 AI_API_KEY = os.getenv("AI_API_KEY", "")
 AI_API_URL = os.getenv("AI_API_URL", "")
 AI_MODEL = os.getenv("AI_MODEL", "")
-AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "9.0"))
+AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "12.0"))
 
 # Cấu hình chống spam / bảo vệ tài nguyên hệ thống
 SPAM_WINDOW_SEC = 5.0
@@ -238,16 +238,33 @@ WEATHER_CODE_MAP = {
 }
 
 _SMART_AI_SYSTEM = (
-    "Bạn là một trợ lý AI thông minh, tự nhiên, thân thiện và trả lời thẳng vào trọng tâm như đang "
-    "trò chuyện trực tiếp với người dùng. Hãy trả lời đầy đủ, chính xác, dễ hiểu, có chiều sâu "
-    "khi cần nhưng không vòng vo hay rườm rà. Trả lời bằng tiếng Việt tự nhiên, không nói kiểu "
-    "máy móc hay nhắc tới lỗi hệ thống."
+    "Bạn là một trợ lý AI thông minh, tự nhiên, thẳng thắn, hữu ích và trả lời như đang "
+    "trò chuyện thật với người dùng. Hãy trả lời thẳng vào vấn đề, giải thích rõ ràng, có chiều sâu "
+    "và thực tế (viết code chạy được, giải bài chi tiết, phân tích mạch lạc, trò chuyện tự nhiên). "
+    "Không nói vòng vo, không nói kiểu máy móc hay tự nhận mình là bản rút gọn/chống chế. "
+    "Luôn trả lời bằng tiếng Việt tự nhiên trừ khi người dùng yêu cầu ngôn ngữ khác."
 )
 
 _SMART_AI_CACHE: Dict[str, Tuple[float, str]] = {}
 _USER_CHAT_HISTORY: Dict[str, Tuple[float, List[Tuple[str, str]]]] = {}
 _SMART_AI_LOCK = threading.Lock()
-_CHAT_HISTORY_TTL_SEC = 3600.0
+_CHAT_HISTORY_TTL_SEC = 7200.0
+
+_BAD_AI_MARKERS = (
+    "<html",
+    "<!doctype html",
+    "cloudflare",
+    "just a moment...",
+    "rate limit",
+    "too many requests",
+    "quota exceeded",
+    "api key not valid",
+    "invalid api key",
+    "model not found",
+    "bad gateway",
+    "service unavailable",
+    "internal server error",
+)
 
 
 def _http_raw_request(
@@ -258,14 +275,14 @@ def _http_raw_request(
     timeout_sec: float = 8.0,
 ) -> Optional[str]:
     hdrs = dict(headers or {})
-    hdrs.setdefault("User-Agent", "BotAnhDucPC/6.0")
+    hdrs.setdefault("User-Agent", "Mozilla/5.0 (compatible; BotAnhDucPC/6.5)")
     if _HTTP_POOL is not None:
         resp = _HTTP_POOL.request(
             method.upper(),
             url,
             body=body_bytes,
             headers=hdrs,
-            timeout=_urllib3.Timeout(connect=3.0, read=timeout_sec),
+            timeout=_urllib3.Timeout(connect=3.5, read=timeout_sec),
         )
         if resp.status >= 400:
             if resp.status in (400, 401, 403):
@@ -296,6 +313,8 @@ def _smart_cache_get(k: str) -> Optional[str]:
 
 def _smart_cache_set(k: str, val: str) -> None:
     try:
+        if len((val or "").strip()) < 15:
+            return
         with _SMART_AI_LOCK:
             if len(_SMART_AI_CACHE) >= 500:
                 oldest = next(iter(_SMART_AI_CACHE), None)
@@ -316,7 +335,7 @@ def _get_user_turns(user_key: str) -> List[Tuple[str, str]]:
         if now - last_ts > _CHAT_HISTORY_TTL_SEC:
             _USER_CHAT_HISTORY.pop(user_key, None)
             return []
-        return list(turns)[-6:]
+        return list(turns)[-8:]
 
 
 def _append_user_turn(user_key: str, user_msg: str, bot_msg: str) -> None:
@@ -330,9 +349,9 @@ def _append_user_turn(user_key: str, user_msg: str, bot_msg: str) -> None:
                 _USER_CHAT_HISTORY.pop(k, None)
             _, hist = _USER_CHAT_HISTORY.get(user_key, (now, []))
             hist = list(hist)
-            hist.append((user_msg[:400], bot_msg[:800]))
-            if len(hist) > 8:
-                hist = hist[-8:]
+            hist.append((user_msg[:600], bot_msg[:1400]))
+            if len(hist) > 10:
+                hist = hist[-10:]
             _USER_CHAT_HISTORY[user_key] = (now, hist)
     except Exception:
         pass
@@ -347,17 +366,33 @@ def _clean_ai_text(txt: str) -> str:
     s = (txt or "").strip()
     if not s:
         return ""
-    low = s.lower()
-    if (
-        "<html" in low
-        or "<!doctype html" in low
-        or "cloudflare" in low
-        or "just a moment..." in low
-        or "rate limit" in low
-        or "too many requests" in low
-    ):
+    low = s.lower().strip()
+    if any(marker in low for marker in _BAD_AI_MARKERS):
         return ""
+    # Loại bỏ trường hợp model trả về chuỗi JSON bọc ngoài
+    if (s.startswith('"') and s.endswith('"')) and len(s) > 4:
+        try:
+            unwrapped = json.loads(s)
+            if isinstance(unwrapped, str) and unwrapped.strip():
+                s = unwrapped.strip()
+        except Exception:
+            pass
     return s
+
+
+def _score_ai_answer(ans: str, prompt: str) -> int:
+    s = (ans or "").strip()
+    if not s:
+        return -1
+    score = min(len(s), 400)
+    if len(s) >= 40:
+        score += 120
+    if "\n" in s:
+        score += 40
+    # Tránh chọn câu trả lời quá cụt ngủn cho câu hỏi dài/phức tạp
+    if len(prompt) >= 25 and len(s) < 20:
+        score -= 100
+    return score
 
 
 def _extract_weather_city_if_any(prompt: str) -> Optional[str]:
@@ -385,11 +420,11 @@ def _extract_weather_city_if_any(prompt: str) -> Optional[str]:
 def _build_flat_context(prompt: str, turns: List[Tuple[str, str]]) -> str:
     if not turns:
         return prompt
-    lines = ["Lịch sử trò chuyện gần đây:"]
+    lines = ["Ngữ cảnh cuộc trò chuyện trước đó:"]
     for u_txt, b_txt in turns:
         lines.append(f"Người dùng: {u_txt}")
         lines.append(f"Trợ lý: {b_txt}")
-    lines.append(f"\nCâu hỏi mới: {prompt}")
+    lines.append(f"\nNgười dùng hỏi tiếp: {prompt}")
     return "\n".join(lines)
 
 
@@ -415,7 +450,7 @@ def _try_gemini_api(
     payload = {
         "systemInstruction": {"parts": [{"text": _SMART_AI_SYSTEM}]},
         "contents": contents,
-        "generationConfig": {"temperature": 0.6, "maxOutputTokens": 1200},
+        "generationConfig": {"temperature": 0.7, "maxOutputTokens": 2048},
     }
     raw = _http_raw_request(
         "POST",
@@ -458,8 +493,8 @@ def _try_openai_api(
     payload = {
         "model": model,
         "messages": msgs,
-        "temperature": 0.6,
-        "max_tokens": 1200,
+        "temperature": 0.7,
+        "max_tokens": 2048,
     }
     raw = _http_raw_request(
         "POST",
@@ -480,13 +515,47 @@ def _try_openai_api(
     return None
 
 
-def _try_pollinations_text(contextual_prompt: str, model: str, timeout_sec: float) -> Optional[str]:
-    q = parse.quote(f"{_SMART_AI_SYSTEM}\n\n{contextual_prompt}")
+def _try_pollinations_text(
+    prompt: str,
+    turns: List[Tuple[str, str]],
+    model: str,
+    timeout_sec: float,
+) -> Optional[str]:
+    msgs: List[Dict[str, str]] = [{"role": "system", "content": _SMART_AI_SYSTEM}]
+    for u_txt, b_txt in turns:
+        msgs.append({"role": "user", "content": u_txt})
+        msgs.append({"role": "assistant", "content": b_txt})
+    msgs.append({"role": "user", "content": prompt})
+
+    # Ưu tiên gửi POST JSON để giữ trọn ngữ cảnh và không bị giới hạn độ dài URL
+    try:
+        post_payload = {
+            "model": model,
+            "messages": msgs,
+            "temperature": 0.7,
+            "private": True,
+        }
+        raw_post = _http_raw_request(
+            "POST",
+            "https://text.pollinations.ai/",
+            headers={"Content-Type": "application/json"},
+            body_bytes=json.dumps(post_payload).encode("utf-8"),
+            timeout_sec=timeout_sec,
+        )
+        cleaned_post = _clean_ai_text(raw_post or "")
+        if cleaned_post:
+            return cleaned_post
+    except Exception:
+        pass
+
+    # Dự phòng GET nếu POST bị chặn
+    contextual_prompt = _build_flat_context(prompt, turns)
+    q = parse.quote(f"{_SMART_AI_SYSTEM}\n\n{contextual_prompt}"[:1800])
     url = f"https://text.pollinations.ai/{q}?model={parse.quote(model)}"
-    raw = _http_raw_request("GET", url, timeout_sec=timeout_sec)
-    if not raw:
+    raw_get = _http_raw_request("GET", url, timeout_sec=timeout_sec)
+    if not raw_get:
         return None
-    return _clean_ai_text(raw)
+    return _clean_ai_text(raw_get)
 
 
 def _try_duckduckgo_instant(query_text: str, timeout_sec: float) -> Optional[str]:
@@ -508,17 +577,17 @@ def ask_free_ai(prompt: str, user_id: str = "default") -> str:
     uid_key = str(user_id or "default")
 
     if not clean_prompt:
-        return "🤖 Bạn cứ nhắn tự nhiên sau /ai nhé — hỏi gì, nhờ viết code, dịch, giải bài hay trò chuyện tiếp nối mình đều đáp hết!"
+        return "🤖 Nhắn gì sau /ai đi bạn! Hỏi kiến thức, viết code, dịch thuật, giải bài hay trò chuyện tiếp nối mình đều trả lời hết."
 
     if clean_prompt.lower() in ("reset", "clear", "xoa lich su", "xóa lịch sử", "new", "mới"):
         _clear_user_turns(uid_key)
-        return "🧹 Đã làm mới mạch trò chuyện! Giờ bạn muốn hỏi gì tiếp nào?"
+        return "🧹 Đã xóa mạch trò chuyện cũ và bắt đầu đoạn chat mới rồi nhé. Bạn cần hỏi gì tiếp?"
 
     weather_city = _extract_weather_city_if_any(clean_prompt)
     if weather_city:
         w_res = get_city_weather(weather_city)
         if not w_res.startswith("⚠️🌤️") and not w_res.startswith("❌🌤️"):
-            _append_user_turn(uid_key, clean_prompt, w_res[:400])
+            _append_user_turn(uid_key, clean_prompt, w_res[:500])
             return w_res
 
     turns = _get_user_turns(uid_key)
@@ -528,8 +597,7 @@ def ask_free_ai(prompt: str, user_id: str = "default") -> str:
         if cached:
             return cached
 
-    flat_context = _build_flat_context(clean_prompt, turns)
-    per_req_timeout = max(4.5, min(AI_TIMEOUT_SEC, 10.0))
+    per_req_timeout = max(6.0, min(AI_TIMEOUT_SEC, 14.0))
     custom_url = (os.getenv("AI_API_URL") or AI_API_URL or "").strip()
     custom_model = (os.getenv("AI_MODEL") or AI_MODEL or "").strip()
     any_key = (
@@ -554,12 +622,13 @@ def ask_free_ai(prompt: str, user_id: str = "default") -> str:
                     lambda gm=m: _try_gemini_api(any_key, gm, clean_prompt, turns, per_req_timeout)
                 )
 
-    runners.append(lambda: _try_pollinations_text(flat_context, "openai", per_req_timeout))
-    runners.append(lambda: _try_pollinations_text(flat_context, "openai-fast", per_req_timeout))
-    runners.append(lambda: _try_duckduckgo_instant(clean_prompt, min(4.0, per_req_timeout)))
+    runners.append(lambda: _try_pollinations_text(clean_prompt, turns, "openai", per_req_timeout))
+    runners.append(lambda: _try_pollinations_text(clean_prompt, turns, "openai-fast", per_req_timeout))
+    runners.append(lambda: _try_duckduckgo_instant(clean_prompt, min(4.5, per_req_timeout)))
 
-    winner: List[str] = []
-    done = threading.Event()
+    candidates_found: List[Tuple[int, str]] = []
+    good_enough = threading.Event()
+    all_done = threading.Event()
     pending = [len(runners)]
     lock = threading.Lock()
 
@@ -567,48 +636,58 @@ def ask_free_ai(prompt: str, user_id: str = "default") -> str:
         try:
             res = fn()
             if res and len(res.strip()) >= 2:
+                txt = res.strip()
+                sc = _score_ai_answer(txt, clean_prompt)
                 with lock:
-                    if not winner:
-                        winner.append(res.strip())
-                        done.set()
+                    candidates_found.append((sc, txt))
+                    # Nếu đã có câu trả lời đủ tốt (dài & có nội dung thật), báo hiệu sớm nhưng vẫn chờ thêm chút ít nếu cần
+                    if sc >= 160:
+                        good_enough.set()
         except Exception:
             pass
         finally:
             with lock:
                 pending[0] -= 1
-                if pending[0] <= 0 and not done.is_set():
-                    done.set()
+                if pending[0] <= 0:
+                    good_enough.set()
+                    all_done.set()
 
     for fn in runners:
         threading.Thread(target=_worker, args=(fn,), daemon=True).start()
 
-    done.wait(timeout=per_req_timeout + 0.4)
+    # Chờ tối đa 1.2s sau khi có câu trả lời tốt đầu tiên để gom thêm kết quả xịn hơn nếu có
+    if good_enough.wait(timeout=per_req_timeout):
+        all_done.wait(timeout=1.2)
 
-    if winner:
-        ans = winner[0]
-        if len(ans) > 3500:
-            ans = ans[:3500].rstrip() + "..."
-        _append_user_turn(uid_key, clean_prompt, ans)
+    best_ans = ""
+    with lock:
+        if candidates_found:
+            candidates_found.sort(key=lambda item: item[0], reverse=True)
+            best_ans = candidates_found[0][1]
+
+    # Dự phòng thêm một lượt nếu chưa có câu trả lời nào
+    if not best_ans:
+        for m_fallback in ("openai", "openai-fast"):
+            try:
+                fb = _try_pollinations_text(clean_prompt, turns, m_fallback, 8.0)
+                if fb and len(fb.strip()) >= 2:
+                    best_ans = fb.strip()
+                    break
+            except Exception:
+                pass
+
+    if best_ans:
+        if len(best_ans) > 4500:
+            best_ans = best_ans[:4500].rstrip() + "\n...(còn tiếp, nhắn 'viết tiếp' nếu cần)"
+        _append_user_turn(uid_key, clean_prompt, best_ans)
         if cache_key:
-            _smart_cache_set(cache_key, ans)
-        return ans
-
-    # Lượt dự phòng khi các luồng chính đều chậm nhất thời
-    for m_fallback in ("openai", "openai-fast"):
-        try:
-            fb = _try_pollinations_text(flat_context, m_fallback, 5.5)
-            if fb:
-                if len(fb) > 3500:
-                    fb = fb[:3500].rstrip() + "..."
-                _append_user_turn(uid_key, clean_prompt, fb)
-                return fb
-        except Exception:
-            pass
+            _smart_cache_set(cache_key, best_ans)
+        return best_ans
 
     fallback_reply = (
-        f"Mình vẫn đang nghe bạn đây — về \"{clean_prompt[:140]}\", bạn gửi lại giúp mình một lần nữa nhé."
+        f"Mình đang gặp nghẽn kết nối nhất thời khi xử lý câu hỏi: \"{clean_prompt[:180]}\". "
+        f"Bạn gửi lại giúp mình một lần nữa nhé."
     )
-    _append_user_turn(uid_key, clean_prompt, fallback_reply)
     return fallback_reply
 
 
