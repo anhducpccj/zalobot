@@ -10,6 +10,19 @@ import time
 from typing import Dict, List, Optional, Tuple
 from urllib import error, parse, request
 
+try:
+    import urllib3 as _urllib3  # type: ignore
+
+    _HTTP_POOL = _urllib3.PoolManager(
+        num_pools=16,
+        maxsize=32,
+        block=False,
+        retries=_urllib3.Retry(total=0),
+    )
+except Exception:
+    _urllib3 = None
+    _HTTP_POOL = None
+
 # ==========================================
 # CẤU HÌNH BOT ANH ĐỨC PC (ZALO BOT API)
 # ==========================================
@@ -40,12 +53,12 @@ VIP_SCRIPT_PATH = "vip.py"
 DATA_FILE = "bot_data.json"
 KEY_SECRET = "ANH_DUC_PC_ZALO_DAILY_SECRET_2026"
 
-# Cấu hình AI: chạy đua song song, timeout hợp lý, không rớt về [AI // READY] oan
+# Cấu hình AI: chạy đua song song, trả lời ngay khi có kết quả đầu tiên, nhớ ngữ cảnh chat
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 AI_API_KEY = os.getenv("AI_API_KEY", "")
 AI_API_URL = os.getenv("AI_API_URL", "")
 AI_MODEL = os.getenv("AI_MODEL", "")
-AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "16.0"))
+AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "7.5"))
 
 # Cấu hình chống spam / bảo vệ tài nguyên hệ thống
 SPAM_WINDOW_SEC = 5.0
@@ -198,7 +211,7 @@ class DailyKeyManager:
 
 
 # ==========================================
-# TIỆN ÍCH AI KHÔN & NHANH (SONG SONG + CACHE) & THỜI TIẾT
+# TIỆN ÍCH AI KHÔN & NHANH (SONG SONG + NGỮ CẢNH + CACHE) & THỜI TIẾT
 # ==========================================
 WEATHER_CODE_MAP = {
     0: "Trời quang đãng",
@@ -225,14 +238,43 @@ WEATHER_CODE_MAP = {
 }
 
 _SMART_AI_SYSTEM = (
-    "Bạn là trợ lý AI sắc sảo, thông minh và thực tế của BOT ANH ĐỨC PC. "
-    "Trả lời bằng tiếng Việt tự nhiên, chuẩn xác, đi thẳng vào ý chính. "
-    "Nếu là câu hỏi kiến thức, code, sửa lỗi, mẹo vặt hay phân tích: trình bày gọn gàng, "
-    "dễ hiểu, có bước hoặc ví dụ ngắn gọn rõ ràng; không lan man, không trả lời chiếu lệ."
+    "Bạn là một trợ lý AI thông minh, tự nhiên, thân thiện và trả lời thẳng vào trọng tâm như đang "
+    "trò chuyện trực tiếp với người dùng. Trả lời bằng tiếng Việt rõ ràng, dễ đọc, không rườm rà, "
+    "không nói kiểu robot hay nhắc đến lỗi kỹ thuật."
 )
 
 _SMART_AI_CACHE: Dict[str, Tuple[float, str]] = {}
+_USER_CHAT_HISTORY: Dict[str, Tuple[float, List[Tuple[str, str]]]] = {}
 _SMART_AI_LOCK = threading.Lock()
+_CHAT_HISTORY_TTL_SEC = 1800.0
+
+
+def _http_raw_request(
+    method: str,
+    url: str,
+    headers: Optional[Dict[str, str]] = None,
+    body_bytes: Optional[bytes] = None,
+    timeout_sec: float = 7.0,
+) -> Optional[str]:
+    hdrs = dict(headers or {})
+    hdrs.setdefault("User-Agent", "BotAnhDucPC/5.0")
+    if _HTTP_POOL is not None:
+        resp = _HTTP_POOL.request(
+            method.upper(),
+            url,
+            body=body_bytes,
+            headers=hdrs,
+            timeout=_urllib3.Timeout(connect=3.0, read=timeout_sec),
+        )
+        if resp.status >= 400:
+            if resp.status in (400, 401, 403):
+                raise error.HTTPError(url, resp.status, "HTTP Error", resp.headers, None)
+            return None
+        return resp.data.decode("utf-8", errors="ignore")
+
+    req = request.Request(url, data=body_bytes, headers=hdrs, method=method.upper())
+    with request.urlopen(req, timeout=timeout_sec) as resp:
+        return resp.read().decode("utf-8", errors="ignore")
 
 
 def _smart_cache_get(k: str) -> Optional[str]:
@@ -254,7 +296,7 @@ def _smart_cache_get(k: str) -> Optional[str]:
 def _smart_cache_set(k: str, val: str) -> None:
     try:
         with _SMART_AI_LOCK:
-            if len(_SMART_AI_CACHE) >= 300:
+            if len(_SMART_AI_CACHE) >= 500:
                 oldest = next(iter(_SMART_AI_CACHE), None)
                 if oldest is not None:
                     _SMART_AI_CACHE.pop(oldest, None)
@@ -263,12 +305,56 @@ def _smart_cache_set(k: str, val: str) -> None:
         pass
 
 
+def _get_user_turns(user_key: str) -> List[Tuple[str, str]]:
+    now = time.time()
+    with _SMART_AI_LOCK:
+        entry = _USER_CHAT_HISTORY.get(user_key)
+        if not entry:
+            return []
+        last_ts, turns = entry
+        if now - last_ts > _CHAT_HISTORY_TTL_SEC:
+            _USER_CHAT_HISTORY.pop(user_key, None)
+            return []
+        return list(turns)[-4:]
+
+
+def _append_user_turn(user_key: str, user_msg: str, bot_msg: str) -> None:
+    try:
+        now = time.time()
+        with _SMART_AI_LOCK:
+            expired = [
+                k for k, (ts, _) in _USER_CHAT_HISTORY.items() if now - ts > _CHAT_HISTORY_TTL_SEC
+            ]
+            for k in expired:
+                _USER_CHAT_HISTORY.pop(k, None)
+            _, hist = _USER_CHAT_HISTORY.get(user_key, (now, []))
+            hist = list(hist)
+            hist.append((user_msg[:260], bot_msg[:450]))
+            if len(hist) > 6:
+                hist = hist[-6:]
+            _USER_CHAT_HISTORY[user_key] = (now, hist)
+    except Exception:
+        pass
+
+
+def _clear_user_turns(user_key: str) -> None:
+    with _SMART_AI_LOCK:
+        _USER_CHAT_HISTORY.pop(user_key, None)
+
+
 def _clean_ai_text(txt: str) -> str:
     s = (txt or "").strip()
     if not s:
         return ""
     low = s.lower()
-    if "<html" in low or "<!doctype html" in low or "cloudflare" in low:
+    if (
+        "<html" in low
+        or "<!doctype html" in low
+        or "cloudflare" in low
+        or "just a moment..." in low
+        or "rate limit" in low
+        or "too many requests" in low
+    ):
         return ""
     return s
 
@@ -295,7 +381,18 @@ def _extract_weather_city_if_any(prompt: str) -> Optional[str]:
     return None
 
 
-def _try_gemini_api(api_key: str, model: str, prompt: str, timeout_sec: float) -> Optional[str]:
+def _build_contextual_prompt(prompt: str, turns: List[Tuple[str, str]]) -> str:
+    if not turns:
+        return prompt
+    lines = ["Hội thoại trước đó:"]
+    for u_txt, b_txt in turns:
+        lines.append(f"Người dùng: {u_txt}")
+        lines.append(f"AI: {b_txt}")
+    lines.append(f"\nTin nhắn mới: {prompt}")
+    return "\n".join(lines)
+
+
+def _try_gemini_api(api_key: str, model: str, contextual_prompt: str, timeout_sec: float) -> Optional[str]:
     if not api_key:
         return None
     endpoint = (
@@ -304,91 +401,122 @@ def _try_gemini_api(api_key: str, model: str, prompt: str, timeout_sec: float) -
     )
     payload = {
         "systemInstruction": {"parts": [{"text": _SMART_AI_SYSTEM}]},
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 700},
+        "contents": [{"role": "user", "parts": [{"text": contextual_prompt}]}],
+        "generationConfig": {"temperature": 0.5, "maxOutputTokens": 700},
     }
-    req = request.Request(
+    raw = _http_raw_request(
+        "POST",
         endpoint,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "BotAnhDucPC/3.1"},
-        method="POST",
+        headers={"Content-Type": "application/json"},
+        body_bytes=json.dumps(payload).encode("utf-8"),
+        timeout_sec=timeout_sec,
     )
-    with request.urlopen(req, timeout=timeout_sec) as resp:
-        data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-        candidates = data.get("candidates") or []
-        if candidates and isinstance(candidates[0], dict):
-            parts = (candidates[0].get("content") or {}).get("parts") or []
-            texts = [
-                p.get("text", "").strip()
-                for p in parts
-                if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text").strip()
-            ]
-            out = _clean_ai_text("\n".join(texts))
-            if out:
-                return out
+    if not raw:
+        return None
+    data = json.loads(raw)
+    candidates = data.get("candidates") or []
+    if candidates and isinstance(candidates[0], dict):
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        texts = [
+            p.get("text", "").strip()
+            for p in parts
+            if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text").strip()
+        ]
+        return _clean_ai_text("\n".join(texts))
     return None
 
 
-def _try_openai_api(api_key: str, api_url: str, model: str, prompt: str, timeout_sec: float) -> Optional[str]:
+def _try_openai_api(
+    api_key: str,
+    api_url: str,
+    model: str,
+    prompt: str,
+    turns: List[Tuple[str, str]],
+    timeout_sec: float,
+) -> Optional[str]:
     if not api_key or not api_url:
         return None
+    msgs: List[Dict[str, str]] = [{"role": "system", "content": _SMART_AI_SYSTEM}]
+    for u_txt, b_txt in turns:
+        msgs.append({"role": "user", "content": u_txt})
+        msgs.append({"role": "assistant", "content": b_txt})
+    msgs.append({"role": "user", "content": prompt})
+
     payload = {
         "model": model,
-        "messages": [
-            {"role": "system", "content": _SMART_AI_SYSTEM},
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": 0.4,
+        "messages": msgs,
+        "temperature": 0.5,
         "max_tokens": 700,
     }
-    req = request.Request(
+    raw = _http_raw_request(
+        "POST",
         api_url,
-        data=json.dumps(payload).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
-            "User-Agent": "BotAnhDucPC/3.1",
         },
-        method="POST",
+        body_bytes=json.dumps(payload).encode("utf-8"),
+        timeout_sec=timeout_sec,
     )
-    with request.urlopen(req, timeout=timeout_sec) as resp:
-        data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-        choices = data.get("choices") or []
-        if choices and isinstance(choices[0], dict):
-            out = _clean_ai_text(((choices[0].get("message") or {}).get("content") or ""))
-            if out:
-                return out
+    if not raw:
+        return None
+    data = json.loads(raw)
+    choices = data.get("choices") or []
+    if choices and isinstance(choices[0], dict):
+        return _clean_ai_text(((choices[0].get("message") or {}).get("content") or ""))
     return None
 
 
-def _try_pollinations_text(prompt: str, model: str, timeout_sec: float) -> Optional[str]:
-    q = parse.quote(f"{_SMART_AI_SYSTEM}\n\nCâu hỏi: {prompt}")
+def _try_pollinations_text(contextual_prompt: str, model: str, timeout_sec: float) -> Optional[str]:
+    q = parse.quote(f"{_SMART_AI_SYSTEM}\n\n{contextual_prompt}")
     url = f"https://text.pollinations.ai/{q}?model={parse.quote(model)}"
-    req = request.Request(url, headers={"User-Agent": "BotAnhDucPC/3.1"}, method="GET")
-    with request.urlopen(req, timeout=timeout_sec) as resp:
-        out = _clean_ai_text(resp.read().decode("utf-8", errors="ignore"))
-        if out:
-            return out
+    raw = _http_raw_request("GET", url, timeout_sec=timeout_sec)
+    if not raw:
+        return None
+    return _clean_ai_text(raw)
+
+
+def _try_duckduckgo_instant(query_text: str, timeout_sec: float) -> Optional[str]:
+    q = parse.quote(query_text)
+    url = f"https://api.duckduckgo.com/?q={q}&format=json&no_html=1&skip_disambig=1"
+    raw = _http_raw_request("GET", url, timeout_sec=timeout_sec)
+    if not raw:
+        return None
+    data = json.loads(raw)
+    for key in ("AbstractText", "Answer"):
+        val = (data.get(key) or "").strip()
+        if val:
+            return _clean_ai_text(val)
     return None
 
 
-def ask_free_ai(prompt: str) -> str:
+def ask_free_ai(prompt: str, user_id: str = "default") -> str:
     clean_prompt = " ".join((prompt or "").strip().split())
+    uid_key = str(user_id or "default")
+
     if not clean_prompt:
-        return "🤖 Bạn nhập câu hỏi sau /ai nhé. Ví dụ: /ai giải thích cách hoạt động của API"
+        return "🤖 Bạn cứ nhắn bất cứ điều gì sau /ai nhé — hỏi đáp, viết code, dịch thuật, tâm sự hay giải bài đều được!"
+
+    if clean_prompt.lower() in ("reset", "clear", "xoa lich su", "xóa lịch sử"):
+        _clear_user_turns(uid_key)
+        return "🧹 Đã xóa lịch sử trò chuyện cũ, mình bắt đầu mạch mới nhé!"
 
     weather_city = _extract_weather_city_if_any(clean_prompt)
     if weather_city:
         w_res = get_city_weather(weather_city)
         if not w_res.startswith("⚠️🌤️") and not w_res.startswith("❌🌤️"):
+            _append_user_turn(uid_key, clean_prompt, w_res[:300])
             return w_res
 
-    cache_key = clean_prompt.lower()
-    cached = _smart_cache_get(cache_key)
-    if cached:
-        return f"⚡🤖 [AI // FAST]\n════════════════════\n{cached}"
+    turns = _get_user_turns(uid_key)
+    cache_key = f"{uid_key}:{clean_prompt.lower()}" if not turns else ""
+    if cache_key:
+        cached = _smart_cache_get(cache_key)
+        if cached:
+            return cached
 
-    per_req_timeout = max(10.0, min(AI_TIMEOUT_SEC, 20.0))
+    contextual_prompt = _build_contextual_prompt(clean_prompt, turns)
+    per_req_timeout = max(3.5, min(AI_TIMEOUT_SEC, 8.0))
     custom_url = (os.getenv("AI_API_URL") or AI_API_URL or "").strip()
     custom_model = (os.getenv("AI_MODEL") or AI_MODEL or "").strip()
     any_key = (
@@ -402,27 +530,36 @@ def ask_free_ai(prompt: str) -> str:
     runners = []
     if custom_url and any_key:
         m_name = custom_model or "gpt-4o-mini"
-        runners.append((m_name, lambda: _try_openai_api(any_key, custom_url, m_name, clean_prompt, per_req_timeout)))
+        runners.append(
+            (
+                m_name,
+                lambda: _try_openai_api(any_key, custom_url, m_name, clean_prompt, turns, per_req_timeout),
+            )
+        )
 
     if any_key and not custom_url:
         for m in ([custom_model] if custom_model else []) + ["gemini-2.5-flash", "gemini-2.0-flash"]:
             if m:
-                runners.append((m, lambda gm=m: _try_gemini_api(any_key, gm, clean_prompt, per_req_timeout)))
+                runners.append(
+                    (m, lambda gm=m: _try_gemini_api(any_key, gm, contextual_prompt, per_req_timeout))
+                )
 
-    runners.append(("smart-pro", lambda: _try_pollinations_text(clean_prompt, "openai", per_req_timeout)))
+    runners.append(("fast-chat", lambda: _try_pollinations_text(contextual_prompt, "openai-fast", per_req_timeout)))
+    runners.append(("pro-chat", lambda: _try_pollinations_text(contextual_prompt, "openai", per_req_timeout)))
+    runners.append(("instant", lambda: _try_duckduckgo_instant(clean_prompt, min(4.0, per_req_timeout))))
 
-    winner: List[Tuple[str, str]] = []
+    winner: List[str] = []
     done = threading.Event()
     pending = [len(runners)]
     lock = threading.Lock()
 
-    def _worker(tag: str, fn):
+    def _worker(fn):
         try:
             res = fn()
             if res and len(res.strip()) >= 2:
                 with lock:
                     if not winner:
-                        winner.append((tag, res.strip()))
+                        winner.append(res.strip())
                         done.set()
         except Exception:
             pass
@@ -432,34 +569,37 @@ def ask_free_ai(prompt: str) -> str:
                 if pending[0] <= 0 and not done.is_set():
                     done.set()
 
-    for tag, fn in runners:
-        threading.Thread(target=_worker, args=(tag, fn), daemon=True).start()
+    for _, fn in runners:
+        threading.Thread(target=_worker, args=(fn,), daemon=True).start()
 
-    done.wait(timeout=per_req_timeout + 1.0)
+    done.wait(timeout=per_req_timeout + 0.35)
 
     if winner:
-        tag, ans = winner[0]
+        ans = winner[0]
         if len(ans) > 1800:
             ans = ans[:1800].rstrip() + "..."
-        _smart_cache_set(cache_key, ans)
-        return f"🤖⚡ [AI // {tag}]\n════════════════════\n{ans}"
+        _append_user_turn(uid_key, clean_prompt, ans)
+        if cache_key:
+            _smart_cache_set(cache_key, ans)
+        return ans
 
-    # Thử thêm một lượt dự phòng ngắn trước khi trả lời thân thiện
-    try:
-        fallback_ans = _try_pollinations_text(clean_prompt, "openai-fast", 10.0)
-        if fallback_ans:
-            if len(fallback_ans) > 1800:
-                fallback_ans = fallback_ans[:1800].rstrip() + "..."
-            _smart_cache_set(cache_key, fallback_ans)
-            return f"🤖⚡ [AI // BACKUP]\n════════════════════\n{fallback_ans}"
-    except Exception:
-        pass
+    # Lượt dự phòng nhanh khi mạng bên ngoài chậm nhất thời
+    for m_fallback in ("openai-fast", "openai"):
+        try:
+            fb = _try_pollinations_text(clean_prompt, m_fallback, 4.5)
+            if fb:
+                if len(fb) > 1800:
+                    fb = fb[:1800].rstrip() + "..."
+                _append_user_turn(uid_key, clean_prompt, fb)
+                return fb
+        except Exception:
+            pass
 
-    return (
-        f"🤖⚡ [AI // READY]\n"
-        f"════════════════════\n"
-        f"Mình đã nhận câu hỏi: \"{clean_prompt[:120]}\". Bạn gửi lại một lần nữa để mình trả lời ngay nhé!"
+    fallback_reply = (
+        f"Mình nghe đây! Về câu \"{clean_prompt[:140]}\", bạn thử gửi lại giúp mình một lần nữa nhé."
     )
+    _append_user_turn(uid_key, clean_prompt, fallback_reply)
+    return fallback_reply
 
 
 def get_city_weather(city_query: str) -> str:
@@ -472,9 +612,10 @@ def get_city_weather(city_query: str) -> str:
             "https://geocoding-api.open-meteo.com/v1/search?"
             f"name={parse.quote(city)}&count=1&language=vi&format=json"
         )
-        geo_req = request.Request(geo_url, headers={"User-Agent": "BotAnhDucPC"}, method="GET")
-        with request.urlopen(geo_req, timeout=12) as resp:
-            geo_data = json.loads(resp.read().decode("utf-8"))
+        geo_raw = _http_raw_request("GET", geo_url, timeout_sec=10.0)
+        if not geo_raw:
+            return f"⚠️🌤️ [WEATHER_ERR] KHÔNG LẤY ĐƯỢC DỮ LIỆU THỜI TIẾT CHO '{city}'."
+        geo_data = json.loads(geo_raw)
 
         results = geo_data.get("results") or []
         if not results:
@@ -493,9 +634,10 @@ def get_city_weather(city_query: str) -> str:
             "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m"
             "&timezone=auto"
         )
-        w_req = request.Request(weather_url, headers={"User-Agent": "BotAnhDucPC"}, method="GET")
-        with request.urlopen(w_req, timeout=12) as resp:
-            w_data = json.loads(resp.read().decode("utf-8"))
+        w_raw = _http_raw_request("GET", weather_url, timeout_sec=10.0)
+        if not w_raw:
+            return f"⚠️🌤️ [WEATHER_ERR] KHÔNG LẤY ĐƯỢC DỮ LIỆU THỜI TIẾT CHO '{city}'."
+        w_data = json.loads(w_raw)
 
         current = w_data.get("current") or {}
         temp = current.get("temperature_2m", "N/A")
@@ -923,7 +1065,7 @@ class ZaloBotCore:
 
         if cmd in ("/ai", "/chat"):
             prompt_text = text[len(parts[0]) :].strip()
-            return ask_free_ai(prompt_text)
+            return ask_free_ai(prompt_text, user_id=uid)
 
         if cmd == "/thoitiet":
             city_text = text[len(parts[0]) :].strip()
@@ -1075,18 +1217,17 @@ class ZaloHttpClient:
     def _post(self, method: str, payload: dict, timeout: int = 35) -> Optional[dict]:
         url = f"{self.api_base}/{method}"
         body = json.dumps(payload).encode("utf-8")
-        req = request.Request(
-            url,
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
         try:
-            with request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read().decode("utf-8")
-                return json.loads(raw)
+            raw = _http_raw_request(
+                "POST",
+                url,
+                headers={"Content-Type": "application/json"},
+                body_bytes=body,
+                timeout_sec=float(timeout),
+            )
+            return json.loads(raw) if raw else None
         except error.HTTPError as e:
-            print(f"[ZALO_HTTP_{e.code}] {method}: {e.read().decode('utf-8', errors='ignore')}", flush=True)
+            print(f"[ZALO_HTTP_{e.code}] {method}", flush=True)
         except Exception as e:
             print(f"[ZALO_API_ERR] {method}: {e}", flush=True)
         return None
