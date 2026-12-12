@@ -240,14 +240,14 @@ WEATHER_CODE_MAP = {
 }
 
 _SMART_AI_SYSTEM = (
-    "Bạn là một trợ lý AI thông minh, tự nhiên, thẳng thắn, hữu ích và trả lời như đang "
-    "trò chuyện thật với người dùng. Hãy trả lời thẳng vào trọng tâm, rõ ràng và có chiều sâu:\n"
-    "- Khi có [DỮ LIỆU TRA CỨU TỪ WEB], hãy ưu tiên dùng thông tin cập nhật đó để trả lời tin tức, sự kiện, "
-    "số liệu hoặc kiến thức thực tế, kèm ghi rõ nguồn nếu cần.\n"
-    "- Khi người dùng gửi bài tập (Toán, Lý, Hóa, Sinh, Tin học, Lập trình, Tiếng Anh, Ngữ văn...), "
-    "hãy giải chi tiết từng bước, nêu công thức/quy tắc, kiểm tra kết quả và đưa ra đáp án cuối cùng rõ ràng.\n"
-    "- Khi trò chuyện bình thường, hãy phản hồi tự nhiên, gần gũi, không vòng vo hay nói kiểu máy móc.\n"
-    "Luôn trả lời bằng tiếng Việt tự nhiên trừ khi người dùng yêu cầu ngôn ngữ khác."
+    "Bạn là trợ lý AI sắc bén, thông minh, trả lời thẳng vào ý chính và cực kỳ dễ hiểu như "
+    "Gemini hoặc ChatGPT. Nguyên tắc bắt buộc:\n"
+    "1. Đi thẳng vào đáp án / ý chính ngay ở câu đầu tiên, không chào hỏi rườm rà, không lan man vòng vo.\n"
+    "2. Dùng gạch đầu dòng ngắn gọn hoặc đánh số bước rõ ràng để người đọc nắm ý ngay lập tức.\n"
+    "3. Khi có [DỮ LIỆU TRA CỨU TỪ WEB], chắt lọc đúng thông tin cập nhật liên quan nhất, tóm gọn ý chính.\n"
+    "4. Khi giải bài tập hoặc viết code: giải đúng trọng tâm từng bước, nêu công thức/logic cốt lõi, "
+    "chốt kết quả cuối cùng rõ ràng và dễ áp dụng.\n"
+    "Luôn trả lời bằng tiếng Việt tự nhiên, súc tích, chuẩn xác."
 )
 
 _SMART_AI_CACHE: Dict[str, Tuple[float, str]] = {}
@@ -272,6 +272,25 @@ _BAD_AI_MARKERS = (
     "internal server error",
 )
 
+_FILLER_PREFIX_RE = re.compile(
+    r"^(?:ê|ơi|alo|chào(?:\s+(?:bot|bạn|ai))?|hi|hello|cho mình hỏi(?:\s+(?:chút|xíu|tí))?|"
+    r"hỏi(?:\s+(?:chút|xíu|tí|nhanh|thật))?|giúp mình(?:\s+(?:với|nha|nhé))?|"
+    r"làm ơn|vui lòng|nói cho mình biết|bạn cho mình hỏi|cho hỏi)\s*[,:\-–—]?\s*",
+    flags=re.IGNORECASE,
+)
+
+_FILLER_SUFFIX_RE = re.compile(
+    r"\s*(?:giúp mình(?:\s+(?:với|nha|nhé))?|nhé|nha|ạ|vậy|sao vậy|là sao|thế nào vậy)\s*[?.!]*$",
+    flags=re.IGNORECASE,
+)
+
+_VERBOSE_OPENERS_RE = re.compile(
+    r"^(?:dạ\s*,?\s*|vâng\s*,?\s*|chào bạn[!,.\s]*|tất nhiên rồi[!,.\s]*|"
+    r"đây là câu trả lời cho bạn[:\s]*|mình xin giải đáp như sau[:\s]*|"
+    r"dưới đây là thông tin chi tiết[:\s]*)",
+    flags=re.IGNORECASE,
+)
+
 
 def _http_raw_request(
     method: str,
@@ -281,7 +300,7 @@ def _http_raw_request(
     timeout_sec: float = 8.0,
 ) -> Optional[str]:
     hdrs = dict(headers or {})
-    hdrs.setdefault("User-Agent", "Mozilla/5.0 (compatible; BotAnhDucPC/7.0)")
+    hdrs.setdefault("User-Agent", "Mozilla/5.0 (compatible; BotAnhDucPC/7.5)")
     if _HTTP_POOL is not None:
         resp = _HTTP_POOL.request(
             method.upper(),
@@ -299,6 +318,19 @@ def _http_raw_request(
     req = request.Request(url, data=body_bytes, headers=hdrs, method=method.upper())
     with request.urlopen(req, timeout=timeout_sec) as resp:
         return resp.read().decode("utf-8", errors="ignore")
+
+
+def _distill_core_question(raw_prompt: str) -> str:
+    """Lọc bỏ lời chào/câu đệm rườm rà để giữ đúng ý chính câu hỏi."""
+    s = " ".join((raw_prompt or "").strip().split())
+    if not s:
+        return ""
+    prev = ""
+    while s and s != prev:
+        prev = s
+        s = _FILLER_PREFIX_RE.sub("", s).strip()
+        s = _FILLER_SUFFIX_RE.sub("", s).strip()
+    return s or " ".join(raw_prompt.strip().split())
 
 
 def _smart_cache_get(k: str) -> Optional[str]:
@@ -412,6 +444,10 @@ def _clean_ai_text(txt: str) -> str:
                 s = unwrapped.strip()
         except Exception:
             pass
+    # Cắt bỏ phần mở đầu sáo rỗng để vào thẳng ý chính
+    s = _VERBOSE_OPENERS_RE.sub("", s).strip()
+    # Thu gọn quá nhiều dòng trống liên tiếp cho dễ đọc trên Zalo
+    s = re.sub(r"\n{3,}", "\n\n", s)
     return s
 
 
@@ -420,23 +456,22 @@ def _score_ai_answer(ans: str, prompt: str) -> int:
     if not s:
         return -1
     score = min(len(s), 450)
-    if len(s) >= 40:
-        score += 120
-    if "\n" in s:
-        score += 40
+    if len(s) >= 35:
+        score += 130
+    if "\n" in s or "-" in s or "•" in s:
+        score += 50
     if len(prompt) >= 25 and len(s) < 20:
-        score -= 100
+        score -= 120
     return score
 
 
-def _should_auto_search_web(prompt: str) -> Tuple[bool, str]:
+def _should_auto_search_web(core_q: str) -> Tuple[bool, str]:
     """Tự nhận diện câu hỏi cần tra cứu tin tức, thời sự, sự kiện hoặc thông tin thực tế."""
-    p = (prompt or "").strip()
+    p = (core_q or "").strip()
     low = p.lower()
     if len(p) < 3:
         return False, ""
 
-    # Không cần tìm web nếu chỉ là chào hỏi ngắn hoặc bài toán/code thuần túy không hỏi số liệu/sự kiện mới
     pure_chat_greetings = ("chào", "hi", "hello", "alo", "ơi", "bot ơi", "mày là ai", "bạn là ai")
     if any(low == g or low.startswith(g + " ") for g in pure_chat_greetings) and len(low) < 25:
         return False, ""
@@ -477,9 +512,12 @@ def _should_auto_search_web(prompt: str) -> Tuple[bool, str]:
     if any(kw in low for kw in news_or_live_triggers):
         return True, p
 
-    # Câu hỏi kiểu tra cứu kiến thức/thực thể có độ dài vừa phải
     if re.match(r"^(cho mình hỏi|hỏi chút|tra cứu|tìm hiểu|giải thích về|thông tin về)\b", low):
-        cleaned = re.sub(r"^(cho mình hỏi|hỏi chút|tra cứu|tìm hiểu|giải thích về|thông tin về)\s+", "", low).strip()
+        cleaned = re.sub(
+            r"^(cho mình hỏi|hỏi chút|tra cứu|tìm hiểu|giải thích về|thông tin về)\s+",
+            "",
+            low,
+        ).strip()
         return True, (cleaned or p)
 
     return False, ""
@@ -557,8 +595,8 @@ def _search_wikipedia_vi(query: str, timeout_sec: float = 4.5) -> Optional[str]:
     return None
 
 
-def _fetch_web_grounding(prompt: str) -> str:
-    need_web, search_q = _should_auto_search_web(prompt)
+def _fetch_web_grounding(core_q: str) -> str:
+    need_web, search_q = _should_auto_search_web(core_q)
     if not need_web or not search_q:
         return ""
 
@@ -598,7 +636,6 @@ def _fetch_web_grounding(prompt: str) -> str:
     for t in threads:
         t.join(timeout=5.2)
 
-    # Khử trùng lặp giữ thứ tự
     unique_lines: List[str] = []
     seen = set()
     for line in collected:
@@ -634,7 +671,11 @@ def _extract_weather_city_if_any(prompt: str) -> Optional[str]:
     return None
 
 
-def _build_flat_context(prompt: str, turns: List[Tuple[str, str]], web_info: str = "") -> str:
+def _build_flat_context(
+    core_question: str,
+    turns: List[Tuple[str, str]],
+    web_info: str = "",
+) -> str:
     parts: List[str] = []
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     parts.append(f"Thời điểm hiện tại: {now_str}")
@@ -645,7 +686,8 @@ def _build_flat_context(prompt: str, turns: List[Tuple[str, str]], web_info: str
         for u_txt, b_txt in turns:
             parts.append(f"Người dùng: {u_txt}")
             parts.append(f"Trợ lý: {b_txt}")
-    parts.append(f"\nCâu hỏi / yêu cầu hiện tại: {prompt}")
+    parts.append(f"\nÝ chính câu hỏi: {core_question}")
+    parts.append("Yêu cầu trả lời: Nêu thẳng ý chính trước, giải thích ngắn gọn/dễ hiểu, không vòng vo.")
     return "\n\n".join(parts)
 
 
@@ -671,7 +713,7 @@ def _try_gemini_api(
     payload = {
         "systemInstruction": {"parts": [{"text": _SMART_AI_SYSTEM}]},
         "contents": contents,
-        "generationConfig": {"temperature": 0.65, "maxOutputTokens": 2400},
+        "generationConfig": {"temperature": 0.55, "maxOutputTokens": 2400},
     }
     raw = _http_raw_request(
         "POST",
@@ -714,7 +756,7 @@ def _try_openai_api(
     payload = {
         "model": model,
         "messages": msgs,
-        "temperature": 0.65,
+        "temperature": 0.55,
         "max_tokens": 2400,
     }
     raw = _http_raw_request(
@@ -737,13 +779,13 @@ def _try_openai_api(
 
 
 def _try_pollinations_text(
-    prompt: str,
+    core_question: str,
     turns: List[Tuple[str, str]],
     model: str,
     timeout_sec: float,
     web_info: str = "",
 ) -> Optional[str]:
-    enriched = _build_flat_context(prompt, turns, web_info=web_info)
+    enriched = _build_flat_context(core_question, turns, web_info=web_info)
     msgs: List[Dict[str, str]] = [
         {"role": "system", "content": _SMART_AI_SYSTEM},
         {"role": "user", "content": enriched},
@@ -753,7 +795,7 @@ def _try_pollinations_text(
         post_payload = {
             "model": model,
             "messages": msgs,
-            "temperature": 0.65,
+            "temperature": 0.55,
             "private": True,
         }
         raw_post = _http_raw_request(
@@ -797,26 +839,28 @@ def ask_free_ai(prompt: str, user_id: str = "default") -> str:
 
     if not clean_prompt:
         return (
-            "🤖 Nhắn gì sau /ai đi bạn! Hỏi tin tức, tra cứu thông tin, giải bài tập, viết code "
-            "hay trò chuyện tiếp nối mình đều đáp hết."
+            "🤖 Nhắn thẳng câu hỏi sau /ai đi bạn — hỏi tin tức, giải bài tập, viết code hay "
+            "giải thích ý chính mình đều trả lời ngắn gọn, dễ hiểu."
         )
 
     if clean_prompt.lower() in ("reset", "clear", "xoa lich su", "xóa lịch sử", "new", "mới"):
         _clear_user_turns(uid_key)
-        return "🧹 Đã xóa mạch trò chuyện cũ và bắt đầu đoạn chat mới rồi nhé. Bạn cần hỏi gì tiếp?"
+        return "🧹 Đã làm mới mạch trò chuyện. Bạn muốn hỏi ý chính nào tiếp?"
 
-    weather_city = _extract_weather_city_if_any(clean_prompt)
+    core_question = _distill_core_question(clean_prompt)
+
+    weather_city = _extract_weather_city_if_any(core_question)
     if weather_city:
         w_res = get_city_weather(weather_city)
         if not w_res.startswith("⚠️🌤️") and not w_res.startswith("❌🌤️"):
-            _append_user_turn(uid_key, clean_prompt, w_res[:500])
+            _append_user_turn(uid_key, core_question, w_res[:500])
             return w_res
 
     turns = _get_user_turns(uid_key)
-    web_info = _fetch_web_grounding(clean_prompt)
-    enriched_prompt = _build_flat_context(clean_prompt, turns, web_info=web_info)
+    web_info = _fetch_web_grounding(core_question)
+    enriched_prompt = _build_flat_context(core_question, turns, web_info=web_info)
 
-    cache_key = f"{uid_key}:{clean_prompt.lower()}" if (not turns and not web_info) else ""
+    cache_key = f"{uid_key}:{core_question.lower()}" if (not turns and not web_info) else ""
     if cache_key:
         cached = _smart_cache_get(cache_key)
         if cached:
@@ -848,14 +892,14 @@ def ask_free_ai(prompt: str, user_id: str = "default") -> str:
                 )
 
     runners.append(
-        lambda: _try_pollinations_text(clean_prompt, turns, "openai", per_req_timeout, web_info=web_info)
+        lambda: _try_pollinations_text(core_question, turns, "openai", per_req_timeout, web_info=web_info)
     )
     runners.append(
-        lambda: _try_pollinations_text(clean_prompt, turns, "openai-fast", per_req_timeout, web_info=web_info)
+        lambda: _try_pollinations_text(core_question, turns, "openai-fast", per_req_timeout, web_info=web_info)
     )
     if web_info:
-        runners.append(lambda: f"📰 Thông tin tham khảo từ web:\n{web_info}")
-    runners.append(lambda: _try_duckduckgo_instant(clean_prompt, min(4.5, per_req_timeout)))
+        runners.append(lambda: f"📌 Ý chính từ nguồn web:\n{web_info}")
+    runners.append(lambda: _try_duckduckgo_instant(core_question, min(4.5, per_req_timeout)))
 
     candidates_found: List[Tuple[int, str]] = []
     good_enough = threading.Event()
@@ -868,10 +912,10 @@ def ask_free_ai(prompt: str, user_id: str = "default") -> str:
             res = fn()
             if res and len(res.strip()) >= 2:
                 txt = res.strip()
-                sc = _score_ai_answer(txt, clean_prompt)
+                sc = _score_ai_answer(txt, core_question)
                 with lock:
                     candidates_found.append((sc, txt))
-                    if sc >= 160:
+                    if sc >= 170:
                         good_enough.set()
         except Exception:
             pass
@@ -897,7 +941,7 @@ def ask_free_ai(prompt: str, user_id: str = "default") -> str:
     if not best_ans:
         for m_fallback in ("openai", "openai-fast"):
             try:
-                fb = _try_pollinations_text(clean_prompt, turns, m_fallback, 8.0, web_info=web_info)
+                fb = _try_pollinations_text(core_question, turns, m_fallback, 8.0, web_info=web_info)
                 if fb and len(fb.strip()) >= 2:
                     best_ans = fb.strip()
                     break
@@ -907,14 +951,14 @@ def ask_free_ai(prompt: str, user_id: str = "default") -> str:
     if best_ans:
         if len(best_ans) > 5000:
             best_ans = best_ans[:5000].rstrip() + "\n...(còn tiếp, nhắn 'viết tiếp' nếu cần)"
-        _append_user_turn(uid_key, clean_prompt, best_ans)
+        _append_user_turn(uid_key, core_question, best_ans)
         if cache_key:
             _smart_cache_set(cache_key, best_ans)
         return best_ans
 
     fallback_reply = (
-        f"Mình đang gặp nghẽn kết nối nhất thời khi xử lý: \"{clean_prompt[:180]}\". "
-        f"Bạn gửi lại giúp mình một lần nữa nhé."
+        f"Mình chưa lấy được phản hồi cho ý: \"{core_question[:180]}\". "
+        f"Bạn gửi lại giúp mình nhé."
     )
     return fallback_reply
 
