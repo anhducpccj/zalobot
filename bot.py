@@ -53,12 +53,12 @@ VIP_SCRIPT_PATH = "vip.py"
 DATA_FILE = "bot_data.json"
 KEY_SECRET = "ANH_DUC_PC_ZALO_DAILY_SECRET_2026"
 
-# Cấu hình AI: chạy đua song song, trả lời ngay khi có kết quả đầu tiên, nhớ ngữ cảnh chat
+# Cấu hình AI: chạy đua song song, hội thoại đa lượt tự nhiên, phản hồi nhanh
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 AI_API_KEY = os.getenv("AI_API_KEY", "")
 AI_API_URL = os.getenv("AI_API_URL", "")
 AI_MODEL = os.getenv("AI_MODEL", "")
-AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "7.5"))
+AI_TIMEOUT_SEC = float(os.getenv("AI_TIMEOUT_SEC", "9.0"))
 
 # Cấu hình chống spam / bảo vệ tài nguyên hệ thống
 SPAM_WINDOW_SEC = 5.0
@@ -211,7 +211,7 @@ class DailyKeyManager:
 
 
 # ==========================================
-# TIỆN ÍCH AI KHÔN & NHANH (SONG SONG + NGỮ CẢNH + CACHE) & THỜI TIẾT
+# TIỆN ÍCH AI KHÔN & NHANH (SONG SONG + HỘI THOẠI ĐA LƯỢT + CACHE) & THỜI TIẾT
 # ==========================================
 WEATHER_CODE_MAP = {
     0: "Trời quang đãng",
@@ -239,14 +239,15 @@ WEATHER_CODE_MAP = {
 
 _SMART_AI_SYSTEM = (
     "Bạn là một trợ lý AI thông minh, tự nhiên, thân thiện và trả lời thẳng vào trọng tâm như đang "
-    "trò chuyện trực tiếp với người dùng. Trả lời bằng tiếng Việt rõ ràng, dễ đọc, không rườm rà, "
-    "không nói kiểu robot hay nhắc đến lỗi kỹ thuật."
+    "trò chuyện trực tiếp với người dùng. Hãy trả lời đầy đủ, chính xác, dễ hiểu, có chiều sâu "
+    "khi cần nhưng không vòng vo hay rườm rà. Trả lời bằng tiếng Việt tự nhiên, không nói kiểu "
+    "máy móc hay nhắc tới lỗi hệ thống."
 )
 
 _SMART_AI_CACHE: Dict[str, Tuple[float, str]] = {}
 _USER_CHAT_HISTORY: Dict[str, Tuple[float, List[Tuple[str, str]]]] = {}
 _SMART_AI_LOCK = threading.Lock()
-_CHAT_HISTORY_TTL_SEC = 1800.0
+_CHAT_HISTORY_TTL_SEC = 3600.0
 
 
 def _http_raw_request(
@@ -254,10 +255,10 @@ def _http_raw_request(
     url: str,
     headers: Optional[Dict[str, str]] = None,
     body_bytes: Optional[bytes] = None,
-    timeout_sec: float = 7.0,
+    timeout_sec: float = 8.0,
 ) -> Optional[str]:
     hdrs = dict(headers or {})
-    hdrs.setdefault("User-Agent", "BotAnhDucPC/5.0")
+    hdrs.setdefault("User-Agent", "BotAnhDucPC/6.0")
     if _HTTP_POOL is not None:
         resp = _HTTP_POOL.request(
             method.upper(),
@@ -315,7 +316,7 @@ def _get_user_turns(user_key: str) -> List[Tuple[str, str]]:
         if now - last_ts > _CHAT_HISTORY_TTL_SEC:
             _USER_CHAT_HISTORY.pop(user_key, None)
             return []
-        return list(turns)[-4:]
+        return list(turns)[-6:]
 
 
 def _append_user_turn(user_key: str, user_msg: str, bot_msg: str) -> None:
@@ -329,9 +330,9 @@ def _append_user_turn(user_key: str, user_msg: str, bot_msg: str) -> None:
                 _USER_CHAT_HISTORY.pop(k, None)
             _, hist = _USER_CHAT_HISTORY.get(user_key, (now, []))
             hist = list(hist)
-            hist.append((user_msg[:260], bot_msg[:450]))
-            if len(hist) > 6:
-                hist = hist[-6:]
+            hist.append((user_msg[:400], bot_msg[:800]))
+            if len(hist) > 8:
+                hist = hist[-8:]
             _USER_CHAT_HISTORY[user_key] = (now, hist)
     except Exception:
         pass
@@ -381,28 +382,40 @@ def _extract_weather_city_if_any(prompt: str) -> Optional[str]:
     return None
 
 
-def _build_contextual_prompt(prompt: str, turns: List[Tuple[str, str]]) -> str:
+def _build_flat_context(prompt: str, turns: List[Tuple[str, str]]) -> str:
     if not turns:
         return prompt
-    lines = ["Hội thoại trước đó:"]
+    lines = ["Lịch sử trò chuyện gần đây:"]
     for u_txt, b_txt in turns:
         lines.append(f"Người dùng: {u_txt}")
-        lines.append(f"AI: {b_txt}")
-    lines.append(f"\nTin nhắn mới: {prompt}")
+        lines.append(f"Trợ lý: {b_txt}")
+    lines.append(f"\nCâu hỏi mới: {prompt}")
     return "\n".join(lines)
 
 
-def _try_gemini_api(api_key: str, model: str, contextual_prompt: str, timeout_sec: float) -> Optional[str]:
+def _try_gemini_api(
+    api_key: str,
+    model: str,
+    prompt: str,
+    turns: List[Tuple[str, str]],
+    timeout_sec: float,
+) -> Optional[str]:
     if not api_key:
         return None
     endpoint = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{parse.quote(model)}:generateContent?key={parse.quote(api_key)}"
     )
+    contents: List[dict] = []
+    for u_txt, b_txt in turns:
+        contents.append({"role": "user", "parts": [{"text": u_txt}]})
+        contents.append({"role": "model", "parts": [{"text": b_txt}]})
+    contents.append({"role": "user", "parts": [{"text": prompt}]})
+
     payload = {
         "systemInstruction": {"parts": [{"text": _SMART_AI_SYSTEM}]},
-        "contents": [{"role": "user", "parts": [{"text": contextual_prompt}]}],
-        "generationConfig": {"temperature": 0.5, "maxOutputTokens": 700},
+        "contents": contents,
+        "generationConfig": {"temperature": 0.6, "maxOutputTokens": 1200},
     }
     raw = _http_raw_request(
         "POST",
@@ -445,8 +458,8 @@ def _try_openai_api(
     payload = {
         "model": model,
         "messages": msgs,
-        "temperature": 0.5,
-        "max_tokens": 700,
+        "temperature": 0.6,
+        "max_tokens": 1200,
     }
     raw = _http_raw_request(
         "POST",
@@ -495,17 +508,17 @@ def ask_free_ai(prompt: str, user_id: str = "default") -> str:
     uid_key = str(user_id or "default")
 
     if not clean_prompt:
-        return "🤖 Bạn cứ nhắn bất cứ điều gì sau /ai nhé — hỏi đáp, viết code, dịch thuật, tâm sự hay giải bài đều được!"
+        return "🤖 Bạn cứ nhắn tự nhiên sau /ai nhé — hỏi gì, nhờ viết code, dịch, giải bài hay trò chuyện tiếp nối mình đều đáp hết!"
 
-    if clean_prompt.lower() in ("reset", "clear", "xoa lich su", "xóa lịch sử"):
+    if clean_prompt.lower() in ("reset", "clear", "xoa lich su", "xóa lịch sử", "new", "mới"):
         _clear_user_turns(uid_key)
-        return "🧹 Đã xóa lịch sử trò chuyện cũ, mình bắt đầu mạch mới nhé!"
+        return "🧹 Đã làm mới mạch trò chuyện! Giờ bạn muốn hỏi gì tiếp nào?"
 
     weather_city = _extract_weather_city_if_any(clean_prompt)
     if weather_city:
         w_res = get_city_weather(weather_city)
         if not w_res.startswith("⚠️🌤️") and not w_res.startswith("❌🌤️"):
-            _append_user_turn(uid_key, clean_prompt, w_res[:300])
+            _append_user_turn(uid_key, clean_prompt, w_res[:400])
             return w_res
 
     turns = _get_user_turns(uid_key)
@@ -515,8 +528,8 @@ def ask_free_ai(prompt: str, user_id: str = "default") -> str:
         if cached:
             return cached
 
-    contextual_prompt = _build_contextual_prompt(clean_prompt, turns)
-    per_req_timeout = max(3.5, min(AI_TIMEOUT_SEC, 8.0))
+    flat_context = _build_flat_context(clean_prompt, turns)
+    per_req_timeout = max(4.5, min(AI_TIMEOUT_SEC, 10.0))
     custom_url = (os.getenv("AI_API_URL") or AI_API_URL or "").strip()
     custom_model = (os.getenv("AI_MODEL") or AI_MODEL or "").strip()
     any_key = (
@@ -531,22 +544,19 @@ def ask_free_ai(prompt: str, user_id: str = "default") -> str:
     if custom_url and any_key:
         m_name = custom_model or "gpt-4o-mini"
         runners.append(
-            (
-                m_name,
-                lambda: _try_openai_api(any_key, custom_url, m_name, clean_prompt, turns, per_req_timeout),
-            )
+            lambda: _try_openai_api(any_key, custom_url, m_name, clean_prompt, turns, per_req_timeout)
         )
 
     if any_key and not custom_url:
         for m in ([custom_model] if custom_model else []) + ["gemini-2.5-flash", "gemini-2.0-flash"]:
             if m:
                 runners.append(
-                    (m, lambda gm=m: _try_gemini_api(any_key, gm, contextual_prompt, per_req_timeout))
+                    lambda gm=m: _try_gemini_api(any_key, gm, clean_prompt, turns, per_req_timeout)
                 )
 
-    runners.append(("fast-chat", lambda: _try_pollinations_text(contextual_prompt, "openai-fast", per_req_timeout)))
-    runners.append(("pro-chat", lambda: _try_pollinations_text(contextual_prompt, "openai", per_req_timeout)))
-    runners.append(("instant", lambda: _try_duckduckgo_instant(clean_prompt, min(4.0, per_req_timeout))))
+    runners.append(lambda: _try_pollinations_text(flat_context, "openai", per_req_timeout))
+    runners.append(lambda: _try_pollinations_text(flat_context, "openai-fast", per_req_timeout))
+    runners.append(lambda: _try_duckduckgo_instant(clean_prompt, min(4.0, per_req_timeout)))
 
     winner: List[str] = []
     done = threading.Event()
@@ -569,34 +579,34 @@ def ask_free_ai(prompt: str, user_id: str = "default") -> str:
                 if pending[0] <= 0 and not done.is_set():
                     done.set()
 
-    for _, fn in runners:
+    for fn in runners:
         threading.Thread(target=_worker, args=(fn,), daemon=True).start()
 
-    done.wait(timeout=per_req_timeout + 0.35)
+    done.wait(timeout=per_req_timeout + 0.4)
 
     if winner:
         ans = winner[0]
-        if len(ans) > 1800:
-            ans = ans[:1800].rstrip() + "..."
+        if len(ans) > 3500:
+            ans = ans[:3500].rstrip() + "..."
         _append_user_turn(uid_key, clean_prompt, ans)
         if cache_key:
             _smart_cache_set(cache_key, ans)
         return ans
 
-    # Lượt dự phòng nhanh khi mạng bên ngoài chậm nhất thời
-    for m_fallback in ("openai-fast", "openai"):
+    # Lượt dự phòng khi các luồng chính đều chậm nhất thời
+    for m_fallback in ("openai", "openai-fast"):
         try:
-            fb = _try_pollinations_text(clean_prompt, m_fallback, 4.5)
+            fb = _try_pollinations_text(flat_context, m_fallback, 5.5)
             if fb:
-                if len(fb) > 1800:
-                    fb = fb[:1800].rstrip() + "..."
+                if len(fb) > 3500:
+                    fb = fb[:3500].rstrip() + "..."
                 _append_user_turn(uid_key, clean_prompt, fb)
                 return fb
         except Exception:
             pass
 
     fallback_reply = (
-        f"Mình nghe đây! Về câu \"{clean_prompt[:140]}\", bạn thử gửi lại giúp mình một lần nữa nhé."
+        f"Mình vẫn đang nghe bạn đây — về \"{clean_prompt[:140]}\", bạn gửi lại giúp mình một lần nữa nhé."
     )
     _append_user_turn(uid_key, clean_prompt, fallback_reply)
     return fallback_reply
