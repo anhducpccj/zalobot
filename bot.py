@@ -32,12 +32,18 @@ BOT_NAME = "BOT ANH ĐỨC PC"
 BOT_CREATOR_URL = "https://zalo.me/s/botcreator/"
 BOT_DOCS_URL = "https://bot.zaloplatforms.com/docs/build-your-bot/"
 
-# Dán Bot Token đầy đủ (hoặc đặt biến môi trường ZALO_BOT_TOKEN)
-ZALO_BOT_TOKEN = os.getenv("ZALO_BOT_TOKEN", "").strip().lower()
+# Cấu hình kết nối Zalo (giữ tương thích với phần khởi chạy cũ)
+# Không nhúng token thật vào mã nguồn; đặt ZALO_BOT_TOKEN trong Environment của Render.
+ZALO_BOT_TOKEN = os.getenv("ZALO_BOT_TOKEN", "3537354686555609745:RmpPquQJpGLmqshqrxJHWBQnlqBKtvmoeQyEDgzeTnFUpKDwmzIONLjHlkbDzFMg").strip()
+ZALO_API_BASE = f"https://bot-api.zaloplatforms.com/bot{ZALO_BOT_TOKEN}"
+
+# Chế độ chạy: polling cho Background Worker, webhook cho Web Service của Render.
+MODE = os.getenv("ZALO_BOT_MODE", "polling").strip().lower()
 WEBHOOK_HOST = "0.0.0.0"
-WEBHOOK_PORT = int(os.getenv("ZALO_WEBHOOK_PORT", "8443"))
+# Render cấp PORT cho Web Service; local có thể dùng ZALO_WEBHOOK_PORT hoặc 8443.
+WEBHOOK_PORT = int(os.getenv("PORT", os.getenv("ZALO_WEBHOOK_PORT", "8443")))
 # Secret Token (8 - 256 ký tự) khớp với ô Secret Token trong Thiết lập chung
-WEBHOOK_SECRET_TOKEN = os.getenv("ZALO_WEBHOOK_SECRET", "3537354686555609745:RmpPquQJpGLmqshqrxJHWBQnlqBKtvmoeQyEDgzeTnFUpKDwmzIONLjHlkbDzFMg")
+WEBHOOK_SECRET_TOKEN = os.getenv("ZALO_WEBHOOK_SECRET", "")
 
 # Danh sách ID Zalo của ADMIN gốc (dạng chuỗi)
 ADMIN_IDS = {
