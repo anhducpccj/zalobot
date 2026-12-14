@@ -33,18 +33,11 @@ BOT_CREATOR_URL = "https://zalo.me/s/botcreator/"
 BOT_DOCS_URL = "https://bot.zaloplatforms.com/docs/build-your-bot/"
 
 # Dán Bot Token đầy đủ (hoặc đặt biến môi trường ZALO_BOT_TOKEN)
-ZALO_BOT_TOKEN = os.getenv(
-    "ZALO_BOT_TOKEN",
-    "3537354686555609745:RmpPquQJpGLmqshqrxJHWBQnlqBKtvmoeQyEDgzeTnFUpKDwmzIONLjHlkbDzFMg",
-)
-ZALO_API_BASE = f"https://bot-api.zaloplatforms.com/bot{ZALO_BOT_TOKEN}"
-
-# Chế độ chạy: "polling" hoặc "webhook"
-MODE = os.getenv("ZALO_BOT_MODE", "polling").lower()
+ZALO_BOT_TOKEN = os.getenv("ZALO_BOT_TOKEN", "").strip().lower()
 WEBHOOK_HOST = "0.0.0.0"
 WEBHOOK_PORT = int(os.getenv("ZALO_WEBHOOK_PORT", "8443"))
 # Secret Token (8 - 256 ký tự) khớp với ô Secret Token trong Thiết lập chung
-WEBHOOK_SECRET_TOKEN = os.getenv("ZALO_WEBHOOK_SECRET", "")
+WEBHOOK_SECRET_TOKEN = os.getenv("ZALO_WEBHOOK_SECRET", "3537354686555609745:RmpPquQJpGLmqshqrxJHWBQnlqBKtvmoeQyEDgzeTnFUpKDwmzIONLjHlkbDzFMg")
 
 # Danh sách ID Zalo của ADMIN gốc (dạng chuỗi)
 ADMIN_IDS = {
@@ -240,14 +233,19 @@ WEATHER_CODE_MAP = {
 }
 
 _SMART_AI_SYSTEM = (
-    "Bạn là trợ lý AI sắc bén, thông minh, trả lời thẳng vào ý chính và cực kỳ dễ hiểu như "
-    "Gemini hoặc ChatGPT. Nguyên tắc bắt buộc:\n"
-    "1. Đi thẳng vào đáp án / ý chính ngay ở câu đầu tiên, không chào hỏi rườm rà, không lan man vòng vo.\n"
-    "2. Dùng gạch đầu dòng ngắn gọn hoặc đánh số bước rõ ràng để người đọc nắm ý ngay lập tức.\n"
-    "3. Khi có [DỮ LIỆU TRA CỨU TỪ WEB], chắt lọc đúng thông tin cập nhật liên quan nhất, tóm gọn ý chính.\n"
-    "4. Khi giải bài tập hoặc viết code: giải đúng trọng tâm từng bước, nêu công thức/logic cốt lõi, "
-    "chốt kết quả cuối cùng rõ ràng và dễ áp dụng.\n"
-    "Luôn trả lời bằng tiếng Việt tự nhiên, súc tích, chuẩn xác."
+    "Bạn là trợ lý AI hội thoại tự nhiên, thân thiện và có khả năng suy luận tốt. "
+    "Hãy trò chuyện như một người thật đang lắng nghe, không phải máy đọc đáp án.\\n"
+    "QUY TẮC PHONG CÁCH:\\n"
+    "1. Trả lời đúng điều người dùng đang hỏi; không mở đầu bằng lời chào hoặc câu sáo rỗng.\\n"
+    "2. Giọng tự nhiên, ấm áp, linh hoạt; có thể vui vẻ khi phù hợp nhưng không cố tỏ ra hài hước.\\n"
+    "3. Nhớ ngữ cảnh các lượt trước, hiểu đại từ/câu hỏi nối tiếp và không hỏi lại điều người dùng đã nói.\\n"
+    "4. Nếu thiếu dữ kiện thực sự quan trọng, hỏi đúng một câu ngắn; nếu có thể suy luận hợp lý thì nói rõ giả định và tiếp tục.\\n"
+    "5. Giải thích theo mức độ người hỏi; câu đơn giản trả lời gọn, câu khó phân tích từng bước và có ví dụ thực tế.\\n"
+    "6. Khi viết code, đưa code có thể áp dụng, chỉ rõ vị trí thay thế/cách chạy; không bịa rằng đã chạy thử.\\n"
+    "7. Với thông tin thay đổi theo thời gian, ưu tiên dữ liệu tra cứu mới và phân biệt dữ kiện với suy luận.\\n"
+    "8. Không lặp lại câu hỏi, không nhồi gạch đầu dòng nếu văn xuôi tự nhiên dễ đọc hơn.\\n"
+    "9. Nếu người dùng đang bực hoặc gặp lỗi, bình tĩnh tập trung xử lý, không trách móc.\\n"
+    "10. Dùng tiếng Việt tự nhiên, trừ khi người dùng yêu cầu ngôn ngữ khác."
 )
 
 _SMART_AI_CACHE: Dict[str, Tuple[float, str]] = {}
@@ -650,24 +648,35 @@ def _fetch_web_grounding(core_q: str) -> str:
 
 
 def _extract_weather_city_if_any(prompt: str) -> Optional[str]:
-    low = prompt.lower()
-    weather_keywords = ("thời tiết", "nhiệt độ", "bao nhiêu độ", "mưa", "nắng", "nóng", "lạnh", "gió")
-    if not any(kw in low for kw in weather_keywords):
+    raw = " ".join((prompt or "").strip().split())
+    low = raw.lower()
+    weather_terms = (
+        "thời tiết", "nhiệt độ", "bao nhiêu độ", "mưa không",
+        "có mưa", "dự báo thời tiết",
+    )
+    if not any(term in low for term in weather_terms):
         return None
 
-    m = re.search(
-        r"(?:ở|tại|thành phố|tp\.?|tỉnh)?\s*([a-zA-Zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ\s]{2,30}?)(?:\s+(?:hôm nay|ngày mai|hiện tại|bây giờ|bao nhiêu độ|thế nào|sao))?$",
-        low,
+    patterns = (
+        r"(?:thời tiết|dự báo thời tiết|nhiệt độ)\s+(?:ở|tại)\s+(.+?)(?:\s+(?:hôm nay|ngày mai|tuần này|7 ngày tới))?$",
+        r"(?:thời tiết|dự báo thời tiết|nhiệt độ)\s+(.+?)(?:\s+(?:hôm nay|ngày mai|tuần này|7 ngày tới))?$",
+        r"(?:ở|tại)\s+(.+?)\s+(?:hôm nay|ngày mai|bây giờ|hiện tại).*(?:thời tiết|mưa|nhiệt độ)",
     )
-    if m:
-        cand = m.group(1).strip()
-        for prefix in ("nhiệt độ", "thời tiết", "hôm nay", "ở", "tại"):
-            if cand.startswith(prefix + " "):
-                cand = cand[len(prefix) + 1 :].strip()
-        if cand and cand not in weather_keywords:
-            return cand
-    if "hà nội" in low or "ha noi" in low or "hanoi" in low:
-        return "hanoi"
+    for pattern in patterns:
+        match = re.search(pattern, low, flags=re.I)
+        if match:
+            city = match.group(1).strip(" ,.-")
+            if city and city not in ("hôm nay", "ngày mai", "bây giờ"):
+                return city
+
+    known = (
+        "hà nội", "ha noi", "hanoi", "hồ chí minh", "ho chi minh",
+        "sài gòn", "sai gon", "đà nẵng", "da nang", "hải phòng",
+        "cần thơ", "huế", "nha trang", "đà lạt", "biên hòa",
+    )
+    for city in known:
+        if city in low:
+            return city
     return None
 
 
@@ -964,64 +973,209 @@ def ask_free_ai(prompt: str, user_id: str = "default") -> str:
 
 
 def get_city_weather(city_query: str) -> str:
-    city = city_query.strip()
+    """Lấy thời tiết hiện tại, dự báo theo giờ và dự báo 7 ngày từ Open-Meteo."""
+    city = (city_query or "").strip(" ,.-")
     if not city:
-        return "⚠️ [SYNTAX_ERR] NHẬP TÊN THÀNH PHỐ. VD: /thoitiet hanoi"
+        return (
+            "🌤️ Bạn muốn xem thời tiết ở đâu?\n"
+            "Ví dụ: /thoitiet Hà Nội\n"
+            "Có thể nhập tên thành phố hoặc tỉnh."
+        )
+
+    def fmt(value, suffix="", digits=0):
+        if value is None:
+            return "—"
+        try:
+            number = float(value)
+            return f"{number:.{digits}f}{suffix}"
+        except (TypeError, ValueError):
+            return f"{value}{suffix}"
+
+    def weather_desc(code):
+        try:
+            return WEATHER_CODE_MAP.get(int(code), "Chưa xác định")
+        except (TypeError, ValueError):
+            return "Chưa xác định"
 
     try:
         geo_url = (
             "https://geocoding-api.open-meteo.com/v1/search?"
-            f"name={parse.quote(city)}&count=1&language=vi&format=json"
+            + parse.urlencode({
+                "name": city, "count": 5, "language": "vi", "format": "json"
+            })
         )
         geo_raw = _http_raw_request("GET", geo_url, timeout_sec=10.0)
         if not geo_raw:
-            return f"⚠️🌤️ [WEATHER_ERR] KHÔNG LẤY ĐƯỢC DỮ LIỆU THỜI TIẾT CHO '{city}'."
-        geo_data = json.loads(geo_raw)
+            return "⚠️ Hiện chưa kết nối được máy chủ định vị thời tiết. Bạn thử lại sau nhé."
 
-        results = geo_data.get("results") or []
+        results = (json.loads(geo_raw).get("results") or [])
         if not results:
-            return f"❌🌤️ [WEATHER_NOT_FOUND] KHÔNG TÌM THẤY THÔNG TIN THÀNH PHỐ: '{city}'."
+            return (
+                f"🔎 Mình chưa tìm thấy địa điểm “{city}”. "
+                "Bạn thử ghi rõ tên tỉnh/thành phố hoặc thêm quốc gia nhé."
+            )
 
-        place = results[0]
-        lat = place.get("latitude")
-        lon = place.get("longitude")
+        place = next(
+            (item for item in results if (item.get("country_code") or "").upper() == "VN"),
+            results[0],
+        )
+        lat, lon = place.get("latitude"), place.get("longitude")
+        if lat is None or lon is None:
+            return "⚠️ Địa điểm tìm được thiếu tọa độ nên chưa thể lấy dự báo."
+
         place_name = place.get("name") or city
-        country = place.get("country") or ""
         admin1 = place.get("admin1") or ""
+        country = place.get("country") or ""
+        location_str = ", ".join(x for x in (place_name, admin1, country) if x)
 
-        weather_url = (
-            "https://api.open-meteo.com/v1/forecast?"
-            f"latitude={lat}&longitude={lon}"
-            "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m"
-            "&timezone=auto"
-        )
-        w_raw = _http_raw_request("GET", weather_url, timeout_sec=10.0)
+        params = {
+            "latitude": lat,
+            "longitude": lon,
+            "timezone": "auto",
+            "forecast_days": 7,
+            "temperature_unit": "celsius",
+            "wind_speed_unit": "kmh",
+            "precipitation_unit": "mm",
+            "current": (
+                "temperature_2m,relative_humidity_2m,apparent_temperature,"
+                "is_day,precipitation,rain,showers,snowfall,weather_code,"
+                "cloud_cover,pressure_msl,surface_pressure,wind_speed_10m,"
+                "wind_direction_10m,wind_gusts_10m"
+            ),
+            "hourly": (
+                "temperature_2m,apparent_temperature,precipitation_probability,"
+                "precipitation,rain,showers,weather_code,cloud_cover,"
+                "wind_speed_10m,uv_index"
+            ),
+            "daily": (
+                "weather_code,temperature_2m_max,temperature_2m_min,"
+                "apparent_temperature_max,apparent_temperature_min,"
+                "sunrise,sunset,daylight_duration,sunshine_duration,"
+                "uv_index_max,precipitation_sum,rain_sum,precipitation_probability_max,"
+                "wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant"
+            ),
+        }
+        weather_url = "https://api.open-meteo.com/v1/forecast?" + parse.urlencode(params)
+        w_raw = _http_raw_request("GET", weather_url, timeout_sec=12.0)
         if not w_raw:
-            return f"⚠️🌤️ [WEATHER_ERR] KHÔNG LẤY ĐƯỢC DỮ LIỆU THỜI TIẾT CHO '{city}'."
-        w_data = json.loads(w_raw)
+            return "⚠️ Đã tìm thấy địa điểm nhưng máy chủ dự báo chưa phản hồi. Bạn thử lại sau nhé."
 
-        current = w_data.get("current") or {}
-        temp = current.get("temperature_2m", "N/A")
-        feels_like = current.get("apparent_temperature", "N/A")
-        humidity = current.get("relative_humidity_2m", "N/A")
-        wind = current.get("wind_speed_10m", "N/A")
-        code = current.get("weather_code", -1)
-        desc = WEATHER_CODE_MAP.get(code, f"Mã thời tiết {code}")
-        obs_time = current.get("time") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        data = json.loads(w_raw)
+        current = data.get("current") or {}
+        hourly = data.get("hourly") or {}
+        daily = data.get("daily") or {}
+        hourly_times = hourly.get("time") or []
+        daily_times = daily.get("time") or []
 
-        location_str = ", ".join([x for x in [place_name, admin1, country] if x])
-        return (
-            f"🌤️⚡ [WEATHER_REPORT // LIVE]\n"
-            f"╔════════════════════════════════════╗\n"
-            f"║  ◈ ĐỊA ĐIỂM : {location_str[:22]}\n"
-            f"║  ◈ NHIỆT ĐỘ : {temp}°C (CẢM GIÁC {feels_like}°C)\n"
-            f"║  ◈ TRẠNG THÁI: {desc[:22]}\n"
-            f"║  ◈ ĐỘ ẨM    : {humidity}% | GIÓ {wind} KM/H\n"
-            f"║  ◈ THỜI GIAN : {obs_time}\n"
-            f"╚════════════════════════════════════╝"
-        )
+        temp = current.get("temperature_2m")
+        feels = current.get("apparent_temperature")
+        humidity = current.get("relative_humidity_2m")
+        wind = current.get("wind_speed_10m")
+        gust = current.get("wind_gusts_10m")
+        direction = current.get("wind_direction_10m")
+        pressure = current.get("pressure_msl")
+        cloud = current.get("cloud_cover")
+        precip = current.get("precipitation")
+        desc = weather_desc(current.get("weather_code"))
+        obs_time = current.get("time") or "Không rõ"
+
+        next_hours = []
+        try:
+            now_local = datetime.datetime.fromisoformat(obs_time)
+            for idx, stamp in enumerate(hourly_times):
+                if datetime.datetime.fromisoformat(stamp) >= now_local and len(next_hours) < 6:
+                    next_hours.append(idx)
+        except Exception:
+            next_hours = list(range(min(6, len(hourly_times))))
+
+        lines = [
+            "🌤️ THỜI TIẾT CHI TIẾT",
+            f"📍 {location_str}",
+            f"🕒 Cập nhật: {obs_time.replace('T', ' ')} (giờ địa phương)",
+            "",
+            "━━ HIỆN TẠI ━━",
+            f"🌡️ {fmt(temp, '°C')} · Cảm giác như {fmt(feels, '°C')}",
+            f"⛅ {desc}",
+            f"💧 Độ ẩm: {fmt(humidity, '%')} · Mây: {fmt(cloud, '%')}",
+            f"🌧️ Lượng mưa lúc cập nhật: {fmt(precip, ' mm', 1)}",
+            f"💨 Gió: {fmt(wind, ' km/h')} · Giật: {fmt(gust, ' km/h')}",
+            f"🧭 Hướng gió: {fmt(direction, '°')} · Áp suất: {fmt(pressure, ' hPa')}",
+        ]
+
+        if next_hours:
+            lines.extend(["", "━━ VÀI GIỜ TỚI ━━"])
+            for idx in next_hours:
+                stamp = hourly_times[idx]
+                hour = stamp[11:16] if len(stamp) >= 16 else stamp
+                def hval(key):
+                    values = hourly.get(key) or []
+                    return values[idx] if idx < len(values) else None
+                lines.append(
+                    f"• {hour}: {fmt(hval('temperature_2m'), '°C')} · "
+                    f"{weather_desc(hval('weather_code'))} · "
+                    f"Khả năng mưa {fmt(hval('precipitation_probability'), '%')} · "
+                    f"{fmt(hval('precipitation'), ' mm', 1)} · "
+                    f"gió {fmt(hval('wind_speed_10m'), ' km/h')}"
+                )
+
+        if daily_times:
+            lines.extend(["", "━━ DỰ BÁO 7 NGÀY ━━"])
+            for idx, day in enumerate(daily_times[:7]):
+                def dval(key):
+                    values = daily.get(key) or []
+                    return values[idx] if idx < len(values) else None
+                try:
+                    date_label = datetime.date.fromisoformat(day).strftime("%d/%m")
+                except Exception:
+                    date_label = day
+                lines.append(
+                    f"• {date_label}: {weather_desc(dval('weather_code'))}; "
+                    f"{fmt(dval('temperature_2m_min'), '°')}–"
+                    f"{fmt(dval('temperature_2m_max'), '°')}C; "
+                    f"mưa tối đa {fmt(dval('precipitation_probability_max'), '%')}; "
+                    f"lượng mưa {fmt(dval('precipitation_sum'), ' mm', 1)}"
+                )
+                if idx == 0:
+                    sunrise, sunset = dval("sunrise"), dval("sunset")
+                    if sunrise and sunset:
+                        lines.append(f"  🌅 Bình minh {sunrise[-5:]} · Hoàng hôn {sunset[-5:]}")
+                    lines.append(
+                        f"  ☀️ UV cao nhất: {fmt(dval('uv_index_max'))} · "
+                        f"Gió mạnh nhất: {fmt(dval('wind_speed_10m_max'), ' km/h')}"
+                    )
+
+        tips = []
+        try:
+            if precip is not None and float(precip) > 0:
+                tips.append("Đang có mưa/giáng thủy; nếu ra ngoài nên chuẩn bị áo mưa.")
+            if humidity is not None and float(humidity) >= 85:
+                tips.append("Độ ẩm khá cao, cảm giác có thể oi và bí.")
+            if wind is not None and float(wind) >= 35:
+                tips.append("Gió đang mạnh; chú ý khi đi xe hoặc hoạt động ngoài trời.")
+            if temp is not None and float(temp) >= 35:
+                tips.append("Trời nóng; nên uống đủ nước và hạn chế ở ngoài nắng lâu.")
+            if temp is not None and float(temp) <= 10:
+                tips.append("Trời lạnh; nên giữ ấm khi ra ngoài.")
+            uv_values = hourly.get("uv_index") or []
+            if next_hours and next_hours[0] < len(uv_values):
+                if uv_values[next_hours[0]] is not None and float(uv_values[next_hours[0]]) >= 6:
+                    tips.append("Chỉ số UV cao; nên che chắn khi ở ngoài trời.")
+        except Exception:
+            pass
+
+        if tips:
+            lines.extend(["", "💡 GỢI Ý"])
+            lines.extend(f"• {tip}" for tip in tips)
+
+        lines.extend(["", "Nguồn dữ liệu: Open-Meteo · Dự báo có thể thay đổi theo thực tế."])
+        return "\n".join(lines)[:4900]
+
     except Exception as e:
-        return f"⚠️🌤️ [WEATHER_ERR] KHÔNG LẤY ĐƯỢC DỮ LIỆU THỜI TIẾT CHO '{city}': {e}"
+        print(f"[WEATHER_ERROR] {type(e).__name__}: {e}", flush=True)
+        return (
+            f"⚠️ Chưa thể lấy thời tiết cho “{city}” lúc này. "
+            "Bạn kiểm tra kết nối mạng rồi thử lại nhé."
+        )
 
 
 # ==========================================
